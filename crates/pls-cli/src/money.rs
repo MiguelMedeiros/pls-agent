@@ -294,6 +294,8 @@ struct Proposal {
     created_at: u64,
     metas: Vec<PsbtMetadata>,
     summary: Summary,
+    /// Ids of every copy of this proposal (kinds 26980 and 1972).
+    aliases: Vec<EventId>,
 }
 
 async fn proposals(relays: &Relays, lc: &LoadedContract) -> Result<Vec<Proposal>> {
@@ -301,13 +303,17 @@ async fn proposals(relays: &Relays, lc: &LoadedContract) -> Result<Vec<Proposal>
         .kinds([Kind::Custom(KIND_SPEND_REQUEST), Kind::Custom(KIND_SPEND_REQUEST_STORED)])
         .custom_tag(SingleLetterTag::from_char('h').unwrap(), lc.file_tag.clone());
     let mut events = relays.fetch(filter, Duration::from_secs(10)).await?;
-    events.sort_by_key(|e| std::cmp::Reverse(e.created_at));
+    // Newest first; for the same proposal, the stored copy (1972) first, so its
+    // id, the one `spend start` prints, is the one listed.
+    events.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.kind != Kind::Custom(KIND_SPEND_REQUEST_STORED)));
     let parties = lc.contract.body.signers();
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut out: Vec<Proposal> = Vec::new();
+    let mut seen = std::collections::BTreeMap::new();
     for e in events {
-        // The same proposal arrives as kind 26980 and 1972.
-        if !seen.insert((e.pubkey, e.content.clone())) {
+        // The same proposal arrives as kind 26980 and 1972 (some relays keep both).
+        if let Some(&i) = seen.get(&(e.pubkey, e.content.clone())) {
+            let p: &mut Proposal = &mut out[i];
+            p.aliases.push(e.id);
             continue;
         }
         let author = e.pubkey.to_hex();
@@ -316,7 +322,8 @@ async fn proposals(relays: &Relays, lc: &LoadedContract) -> Result<Vec<Proposal>
         }
         let Ok(payload) = serde_json::from_str::<SpendRequestPayload>(&e.content) else { continue };
         let Ok(summary) = spend::summarize(&lc.contract.body, &payload.psbts_metadata) else { continue };
-        out.push(Proposal { event_id: e.id, author, created_at: e.created_at.as_secs(), metas: payload.psbts_metadata, summary });
+        seen.insert((e.pubkey, e.content.clone()), out.len());
+        out.push(Proposal { event_id: e.id, author, created_at: e.created_at.as_secs(), metas: payload.psbts_metadata, summary, aliases: vec![e.id] });
     }
     Ok(out)
 }
@@ -341,7 +348,7 @@ fn pick<'a>(list: &'a [Proposal], event: &Option<String>) -> Result<&'a Proposal
     match event {
         Some(e) => {
             let id = crate::parse_event_id(e)?;
-            list.iter().find(|p| p.event_id == id).ok_or_else(|| anyhow!("proposal {e} not found"))
+            list.iter().find(|p| p.aliases.contains(&id)).ok_or_else(|| anyhow!("proposal {e} not found"))
         }
         None => {
             let first = list.first().ok_or_else(|| anyhow!("no spend proposals for this contract yet. Every party must use the exact same contract file"))?;

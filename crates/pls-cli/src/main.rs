@@ -116,7 +116,7 @@ struct Terms {
     /// How many arbitrators must join one client to move the collateral.
     #[arg(long)]
     quorum: u32,
-    /// bitcoin or bitcoin_testnet.
+    /// bitcoin or bitcoin_testnet (bitcoin_regtest for local tests only).
     #[arg(long, default_value = "bitcoin_testnet")]
     network: String,
 }
