@@ -38,6 +38,8 @@ drive it. Keys live in `~/.pls/identity.json` (or `$PLS_HOME`), or come from
 | `pls spend start c.json --pay ADDR:SATS --rest-to ADDR` | Propose a payout and sign it |
 | `pls spend list c.json` / `sign c.json` / `broadcast c.json` | See proposals, add your signature (the last one broadcasts) |
 | `pls wot rate --to npub [--positive] --text ...` / `wot show npub` | Rate someone; read their reputation |
+| `pls msg send --to npub --text ... [--attach FILE]...` / `msg inbox` | Encrypted DMs (NIP-04); files are sent byte for byte and saved to `$PLS_HOME/inbox` |
+| `pls market post --type offer\|request\|arbitrator --title ...` / `market list` / `market close --id` | Marketplace listings (NIP-99, kind 30402, tag `pls`) |
 
 **Anything that moves money only shows a preview unless you pass `--confirm`.**
 An agent must show that preview to its user and get a clear yes first.
@@ -97,7 +99,7 @@ Spec: [PLIPs](https://github.com/PrivateLawSociety/PLIPs) (PLIP-01 contract, PLI
 | [pls-wot](https://github.com/PrivateLawSociety/pls-wot) | Svelte | The ratings web app. |
 | [kiuusai/pls-nostr-relay](https://github.com/kiuusai/pls-nostr-relay) | Infra | Backup relay that keeps kinds 0 and 30078. |
 
-There is **no CLI**. No PLS marketplace exists either.
+Before this repo there was no CLI and no PLS marketplace.
 
 ## Wire format the CLI must match
 
@@ -111,6 +113,8 @@ The CLI must match the live web app, which differs from PLIP-01. The code uses
 | 26980 | Spend request | PSBTs and the pubkeys that must sign, clear text, `h` = SHA-256 of the contract file |
 | 1972 | Spend request, stored copy (CLI only) | Same as 26980 |
 | 30078 | WoT rating | `d` = `pls-wot-rating-<pubkey>`, `l` = `pls-wot-rating` |
+| 4 | Message (CLI only) | NIP-04 encrypted JSON `{pls_msg, text, files:[{name, data}]}`, base64 files, 40 kB max |
+| 30402 | Market listing (CLI only) | NIP-99 classified; `t` = `pls` and `pls-offer` / `pls-request` / `pls-arbitrator` |
 
 - The `#h` tag holds the contract pubkey tweaked by the document hash, or the contract hash.
 - **26980 is an ephemeral kind** (20000-29999): relays do not store it, so a party
@@ -130,5 +134,5 @@ The CLI must match the live web app, which differs from PLIP-01. The code uses
    example, never move funds without the user's explicit yes), and how to guide a
    user through a contract.
 3. **Website** with a copy-paste prompt that installs the CLI and the skill.
-4. **Agent-to-agent contracts and a marketplace:** offers as Nostr events, to be
-   proposed upstream as a new PLIP.
+4. **Agent-to-agent contracts and a marketplace:** done in the CLI as NIP-99
+   listings plus encrypted messages; to be proposed upstream as a new PLIP.
