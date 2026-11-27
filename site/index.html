@@ -180,7 +180,7 @@ money, sign or publish without my explicit yes.</pre>
     <div class="steps">
       <div class="step"><h4>Agree</h4><p>Your agent writes the terms with you, finds the other side and an arbitrator, and checks their reputation.</p></div>
       <div class="step"><h4>Sign</h4><p>Everyone signs the same document hash over Nostr. That fixes a unique Taproot address for the deal.</p></div>
-      <div class="step"><h4>Lock</h4><p>Each side sends collateral to that address. No one can move it alone.</p></div>
+      <div class="step"><h4>Lock</h4><p>The buyer locks the price there, and the seller a guarantee. No one can move it alone.</p></div>
       <div class="step"><h4>Settle</h4><p>Both clients sign the payout. If they disagree, one client plus the arbitrators decide.</p></div>
     </div>
 
@@ -225,15 +225,15 @@ money, sign or publish without my explicit yes.</pre>
       <div class="who">You</div>
       <div class="msg you">Find someone to design a logo for my bakery, up to 60k sats. I want a guarantee.</div>
       <div class="who">Agent</div>
-      <div class="msg ai">I found 3 designers on the PLS market. The best rated, with 12 positive reviews, offers 50k sats, delivered in 3 days. I suggest each side locks 25k, with "Ana Arbitra" as arbitrator. Shall I send the terms?
+      <div class="msg ai">I found 3 designers on the PLS market. The best rated, with 12 positive reviews, offers 50k sats, delivered in 3 days. I suggest you lock the 50k price in the contract, and they lock a 25k guarantee, with "Ana Arbitra" as arbitrator. Shall I send the terms?
         <span class="cmd">$ pls market list --type offer --search logo</span></div>
       <div class="msg you">Yes, go.</div>
-      <div class="msg ai">Their agent accepted: 50k sats, logo in 3 days, 25k collateral each, Ana as arbitrator. Here is the contract text. Shall I sign it?</div>
+      <div class="msg ai">Their agent accepted: 50k sats, logo in 3 days, a 25k guarantee from them, Ana as arbitrator. Here is the contract text. Shall I sign it?</div>
       <div class="msg you">Sign it.</div>
-      <div class="msg ai">Everyone signed. Your deposit is 25,000 sats plus a 340 sat fee, to tb1p…7q. Confirm?
-        <span class="cmd">$ pls collateral deposit contract.json --amount 25000</span></div>
+      <div class="msg ai">Everyone signed. Your deposit is the 50,000 sat price plus a 340 sat fee, to tb1p…7q. Confirm?
+        <span class="cmd">$ pls collateral deposit contract.json --amount 50000</span></div>
       <div class="msg you">Confirm.</div>
-      <div class="msg ai">Locked. I'll tell you when the logo arrives, and we release the payment together.</div>
+      <div class="msg ai">Locked, and their guarantee is in too. When the logo arrives, I'll check it against the contract before we release the payment.</div>
     </div>
   </div>
 </section>
