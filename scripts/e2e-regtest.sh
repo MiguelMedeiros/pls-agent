@@ -117,4 +117,14 @@ as arb1 wot rate --to "$(npub bob)" --positive --text "Fair in deal 1" >/dev/nul
 check "$(as arb2 wot show "$(npub bob)" | field "['negative']")" 1 "bob has one negative rating"
 check "$(as arb2 wot show "$(npub bob)" | field "['positive']")" 1 "bob has one positive rating"
 
+# ---------- messages and marketplace ----------
+echo "== messages and marketplace"
+as alice msg send --to "$(npub bob)" --text "contract attached" --attach "$W/deal1.txt" --attach "$W/c1.json" >/dev/null
+GOT=$(as bob msg inbox --from "$(npub alice)" --save-dir "$W/bob-inbox" | field "['messages'][0]['files'][1]")
+cmp -s "$GOT" "$W/c1.json" && echo "PASS bob received the contract file byte for byte"
+as arb1 market post --type arbitrator --title "Freelance arbitration" --summary "1% fee" --id arb1-svc >/dev/null
+check "$(as bob market list --type arbitrator --search freelance | field "['listings'][0]['listing']['id']")" arb1-svc "bob finds arb1 on the market"
+as arb1 market close --id arb1-svc >/dev/null
+check "$(as bob market list --type arbitrator --by "$(npub arb1)" | field "['listings'].__len__()")" 0 "closed listing is hidden"
+
 echo "all regtest checks passed ($W)"

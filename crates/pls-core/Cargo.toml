@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
 bitcoin.workspace = true
 indexmap.workspace = true
 nostr.workspace = true
