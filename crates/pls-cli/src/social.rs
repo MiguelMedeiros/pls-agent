@@ -43,6 +43,12 @@ pub enum MsgCmd {
         save_dir: Option<PathBuf>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Only messages not shown by an earlier `inbox --new`.
+        #[arg(long)]
+        new: bool,
+        /// Wait up to this many seconds for at least one message (with --new: a new one).
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
     },
 }
 
@@ -132,7 +138,7 @@ pub async fn msg(cmd: MsgCmd, relay_urls: &[String]) -> Result<Out> {
                 format!("Sent to {}{}", to_npub(&to_hex)?, if names.is_empty() { String::new() } else { format!(" with {}", names.join(", ")) }),
             ))
         }
-        MsgCmd::Inbox { from, hours, save_dir, limit } => {
+        MsgCmd::Inbox { from, hours, save_dir, limit, new, wait } => {
             let mut filter = Filter::new()
                 .kind(Kind::EncryptedDirectMessage)
                 .pubkey(id.keys.public_key())
@@ -141,12 +147,36 @@ pub async fn msg(cmd: MsgCmd, relay_urls: &[String]) -> Result<Out> {
             if let Some(f) = &from {
                 filter = filter.author(PublicKey::from_hex(&normalize_pubkey(f)?)?);
             }
+            let seen_path = identity::home()?.join("inbox-seen.txt");
+            let seen: std::collections::HashSet<String> = if new {
+                fs::read_to_string(&seen_path).unwrap_or_default().lines().map(String::from).collect()
+            } else {
+                Default::default()
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(wait);
             let relays = Relays::connect(relay_urls).await?;
-            let res = relays.fetch(filter, Duration::from_secs(10)).await;
+            let res = async {
+                loop {
+                    let mut events = relays.fetch(filter.clone(), Duration::from_secs(10)).await?;
+                    events.retain(|e| !seen.contains(&e.id.to_hex()));
+                    if !events.is_empty() || std::time::Instant::now() >= deadline {
+                        return anyhow::Ok(events);
+                    }
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            }
+            .await;
             relays.close().await;
             let mut events = res?;
             events.sort_by_key(|e| std::cmp::Reverse(e.created_at));
             events.truncate(limit);
+            if new && !events.is_empty() {
+                let mut f = fs::OpenOptions::new().create(true).append(true).open(&seen_path)?;
+                for e in &events {
+                    use std::io::Write;
+                    writeln!(f, "{}", e.id.to_hex())?;
+                }
+            }
 
             let dir = match save_dir {
                 Some(d) => d,
@@ -174,7 +204,7 @@ pub async fn msg(cmd: MsgCmd, relay_urls: &[String]) -> Result<Out> {
                 list.push(json!({ "event_id": e.id.to_hex(), "from": sender, "created_at": e.created_at.as_secs(), "text": m.text, "files": saved }));
             }
             if list.is_empty() {
-                text = "No messages.".into();
+                text = if new { "No new messages.".into() } else { "No messages.".into() };
             }
             Ok((json!({ "messages": list }), text))
         }

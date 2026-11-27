@@ -167,6 +167,9 @@ enum ContractCmd {
         /// Save to --out even if signatures are missing.
         #[arg(long)]
         incomplete: bool,
+        /// Keep checking for up to this many seconds until every party has signed.
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
     },
     /// Sign a request and send your signature to every party.
     Approve {
@@ -342,16 +345,26 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
                 format!("Request published.\nEvent id: {}\nWeb link: {}\nSend each party this id and the exact document file.", id.to_hex(), link),
             )
         }
-        ContractCmd::Fetch { event, document, out: path, incomplete } => {
+        ContractCmd::Fetch { event, document, out: path, incomplete, wait } => {
             let id = identity::load()?;
             let event_id = parse_event_id(&event)?;
             let h = file_hash(&document)?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
             let relays = relay::Relays::connect(relays).await?;
-            let res = flow::fetch(&relays, &id, &event_id, &h).await;
+            let res = async {
+                loop {
+                    let f = flow::fetch(&relays, &id, &event_id, &h).await?;
+                    let file = Contract { body: f.contract.clone(), signatures: f.signatures.clone() };
+                    let v = file.verify(Some(&h))?;
+                    if v.complete || std::time::Instant::now() >= deadline {
+                        return anyhow::Ok((f, file, v));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+            }
+            .await;
             relays.close().await;
-            let f = res?;
-            let file = Contract { body: f.contract, signatures: f.signatures };
-            let v = file.verify(Some(&h))?;
+            let (f, file, v) = res?;
             let path = match path {
                 Some(p) if v.complete || incomplete => {
                     fs::write(&p, file.to_file_string()?)?;
@@ -363,8 +376,14 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
                 }
                 None => None,
             };
+            let next = if v.complete {
+                "Every party signed. Keep the saved file exactly as it is; compare `pls doc hash` of it with the other parties."
+            } else {
+                "Not every party has signed yet. Ask the missing ones to run `pls contract approve`, then fetch again (use --wait)."
+            };
             out(
-                json!({ "contract": file, "verification": v, "bad_signatures": f.bad_signatures, "saved_to": path }),
+                json!({ "complete": v.complete, "saved": path.is_some(), "saved_to": path, "missing": v.missing, "next": next,
+                        "contract": file, "verification": v, "bad_signatures": f.bad_signatures }),
                 format!(
                     "Collateral: {} on {} ({} of {} arbitrators with one client)\nSigned: {}\nMissing: {}",
                     file.body.collateral.multisig_address, file.body.collateral.network,
