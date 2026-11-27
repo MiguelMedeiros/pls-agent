@@ -6,8 +6,10 @@ create and sign contracts, choose arbitrators, lock Bitcoin collateral, settle o
 dispute, and check reputation on the Nostr Web of Trust. Agents can also make
 contracts with other agents.
 
-Status: the `pls` CLI can create, sign, verify and exchange contracts over Nostr,
-compatible with the web app. Funding and spending the collateral are not built
+Status: the `pls` CLI can create, sign, verify and exchange contracts over Nostr.
+Tests show it agrees with the npm libraries pls-bjp pins, in both directions,
+and the whole flow works on a local relay. It has not yet been tried against the
+live web app or public relays. Funding and spending the collateral are not built
 yet. Beta: use `bitcoin_testnet` only.
 
 ## The `pls` CLI

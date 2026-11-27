@@ -117,3 +117,60 @@ fn tampered_contract_fails_verification() {
     assert!(!v.multisig_address_ok);
     assert_eq!(v.invalid.len(), 1);
 }
+
+// ---- Web app to CLI: fixtures built by compat/make-fixtures.mjs ----
+
+mod from_web {
+    use pls_core::contract::Contract;
+    use pls_core::keys::{encode_hex, verify_digest};
+    use pls_core::nostr::prelude::{Event, Keys};
+    use pls_core::protocol::{open_approval, open_request};
+    use serde_json::Value;
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/tests/fixtures/web/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    fn json(name: &str) -> Value {
+        serde_json::from_str(&fixture(name)).unwrap()
+    }
+
+    fn keys(name: &str) -> Keys {
+        Keys::parse(json("keys.json")["secrets"][name].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn every_party_opens_a_web_request() {
+        let request: Event = serde_json::from_str(&fixture("request.json")).unwrap();
+        let expected = json("expected.json");
+        let fh = expected["fileHash"].as_str().unwrap();
+        let web_contract = Contract::from_json(&fixture("contract.json")).unwrap();
+
+        for who in ["alice", "bob", "arb1", "arb2"] {
+            let c = open_request(&request, &keys(who), fh).unwrap();
+            assert_eq!(c, web_contract.body, "{who} rebuilds the web app's contract");
+            assert_eq!(encode_hex(&c.digest().unwrap()), expected["digest"].as_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn reads_a_web_approval() {
+        let approval: Event = serde_json::from_str(&fixture("approval_bob_to_alice.json")).unwrap();
+        let expected = json("expected.json");
+        let fh = expected["fileHash"].as_str().unwrap();
+        let (signer, sig) = open_approval(&approval, &keys("alice"), fh).expect("alice can read it");
+        assert_eq!(signer, keys("bob").public_key().to_hex());
+
+        let digest: [u8; 32] = pls_core::keys::decode_hex32(expected["digest"].as_str().unwrap()).unwrap();
+        assert!(verify_digest(&signer, &digest, &sig));
+        assert!(open_approval(&approval, &keys("arb1"), fh).is_none(), "only the recipient can read it");
+    }
+
+    #[test]
+    fn verifies_a_contract_signed_by_the_web_app() {
+        let c = Contract::from_json(&fixture("contract.json")).unwrap();
+        let v = c.verify(Some(json("expected.json")["fileHash"].as_str().unwrap())).unwrap();
+        assert!(v.valid && v.complete, "{:?}", v.problems);
+        assert_eq!(v.signed.len(), 4);
+    }
+}

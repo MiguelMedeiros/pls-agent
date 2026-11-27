@@ -342,7 +342,8 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
             .await;
             relays.close().await;
             let sent = res?;
-            out(sent, "Signature sent to every party.")
+            let n = sent["delivered_to"].as_u64().unwrap_or(0);
+            out(sent, format!("Signature delivered to all {n} parties."))
         }
     }
 }

@@ -83,13 +83,20 @@ pub async fn fetch(relays: &Relays, me: &Identity, event_id: &EventId, file_hash
 pub async fn approve(relays: &Relays, me: &Identity, event_id: &EventId, contract: &UnsignedContract) -> Result<Value> {
     let (_, signature) = contract.sign(&me.secret_bytes())?;
     let mut results = Vec::new();
+    let mut undelivered = Vec::new();
     for (party, event) in protocol::build_approvals(&me.keys, &event_id.to_hex(), contract, &signature)? {
-        let sent = relays.publish(&event).await;
-        results.push(json!({
-            "to": party,
-            "event_id": event.id.to_hex(),
-            "result": match sent { Ok(v) => v, Err(e) => json!({ "error": e.to_string() }) },
-        }));
+        match relays.publish(&event).await {
+            Ok(v) => results.push(json!({ "to": party, "event_id": event.id.to_hex(), "result": v })),
+            Err(e) => undelivered.push(format!("{party}: {e}")),
+        }
     }
-    Ok(json!({ "signature": signature, "sent": results }))
+    if !undelivered.is_empty() {
+        bail!(
+            "your signature reached {} of {} parties; no relay accepted it for: {}. Run approve again or try other relays",
+            results.len(),
+            results.len() + undelivered.len(),
+            undelivered.join("; ")
+        );
+    }
+    Ok(json!({ "signature": signature, "delivered_to": results.len(), "sent": results }))
 }
