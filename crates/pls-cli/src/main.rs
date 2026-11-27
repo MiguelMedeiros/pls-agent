@@ -160,9 +160,13 @@ enum ContractCmd {
         event: String,
         #[arg(long)]
         document: PathBuf,
-        /// Save the contract with the signatures found.
+        /// Save the contract, once every party has signed. This is the file
+        /// everyone must keep: spends are matched by its exact bytes.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Save to --out even if signatures are missing.
+        #[arg(long)]
+        incomplete: bool,
     },
     /// Sign a request and send your signature to every party.
     Approve {
@@ -338,7 +342,7 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
                 format!("Request published.\nEvent id: {}\nWeb link: {}\nSend each party this id and the exact document file.", id.to_hex(), link),
             )
         }
-        ContractCmd::Fetch { event, document, out: path } => {
+        ContractCmd::Fetch { event, document, out: path, incomplete } => {
             let id = identity::load()?;
             let event_id = parse_event_id(&event)?;
             let h = file_hash(&document)?;
@@ -348,9 +352,17 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
             let f = res?;
             let file = Contract { body: f.contract, signatures: f.signatures };
             let v = file.verify(Some(&h))?;
-            if let Some(p) = &path {
-                fs::write(p, file.to_file_string()?)?;
-            }
+            let path = match path {
+                Some(p) if v.complete || incomplete => {
+                    fs::write(&p, file.to_file_string()?)?;
+                    Some(p)
+                }
+                Some(_) => {
+                    eprintln!("not saved: still waiting for {} signature(s); run fetch again later", v.missing.len());
+                    None
+                }
+                None => None,
+            };
             out(
                 json!({ "contract": file, "verification": v, "bad_signatures": f.bad_signatures, "saved_to": path }),
                 format!(
