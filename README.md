@@ -6,7 +6,59 @@ create and sign contracts, choose arbitrators, lock Bitcoin collateral, settle o
 dispute, and check reputation on the Nostr Web of Trust. Agents can also make
 contracts with other agents.
 
-Status: research done, nothing built yet.
+Status: the `pls` CLI can create, sign, verify and exchange contracts over Nostr.
+Tests show it agrees with the npm libraries pls-bjp pins, in both directions,
+and the whole flow works on a local relay. It has not yet been tried against the
+live web app or public relays. Funding and spending the collateral are not built
+yet. Beta: use `bitcoin_testnet` only.
+
+## The `pls` CLI
+
+```bash
+cargo install --path crates/pls-cli
+```
+
+Every command takes `--json` and then prints one JSON object, so an agent can
+drive it. Keys live in `~/.pls/identity.json` (or `$PLS_HOME`), or come from
+`$PLS_NSEC`. Relays default to the web app's; override with `--relay` or `$PLS_RELAYS`.
+
+| Command | What it does |
+| --- | --- |
+| `pls keys new` / `import` / `show` | Create a key (12 words, NIP-06), import one from stdin, show your npub |
+| `pls keys backup --reveal` | Print the secret words, for the user to write down |
+| `pls doc hash <file>` | SHA-256 of the contract document |
+| `pls contract new ... --out c.json` | Build an unsigned contract file offline |
+| `pls contract sign c.json` | Add your signature |
+| `pls contract verify c.json --document f` | Check the address, the document and every signature |
+| `pls contract address ...` | Collateral address for some terms |
+| `pls contract request ...` | Publish the contract on Nostr for the parties to sign |
+| `pls contract fetch --event <id> --document f` | Read a request and the signatures so far |
+| `pls contract approve --event <id> --document f` | Sign and send your signature to every party |
+
+Terms are `--document`, two `--client`, one or more `--arbitrator` (npub or hex),
+`--quorum` and `--network`. `--event` takes a hex id, a `note1`, or the web app's join link.
+
+Example, two people and one arbitrator:
+
+```bash
+pls contract request --document deal.txt --client npub1alice... --client npub1bob... --arbitrator npub1arb... --quorum 1
+```
+
+```bash
+pls contract approve --event <id> --document deal.txt
+```
+
+```bash
+pls contract fetch --event <id> --document deal.txt --out contract.json
+```
+
+Each party needs the byte-identical document file. Without it, they cannot find
+or read the request.
+
+### Tests
+
+`cargo test` runs unit tests and values pinned from the web app's JavaScript.
+[compat/](compat/README.md) re-checks a contract with those libraries directly.
 
 ## What PLS is
 
@@ -54,7 +106,7 @@ The CLI must match the live web app, which differs from PLIP-01. The code uses
 
 ## Plan
 
-1. **CLI in Rust** (`pls`), built on `pls-bitcoin-lib`, `rust-nostr` and BDK.
+1. **CLI in Rust** (`pls`, contract flow done; next: fund, spend and Web of Trust), built on `pls-bitcoin-lib`, `rust-nostr` and BDK.
    Port the contract, hashing and Nostr flow from TypeScript. Every command takes
    `--json` so agents can read the output.
 2. **Agent skill** (`SKILL.md`): when to use each command, safety rules (for

@@ -1,0 +1,18 @@
+{
+    "kind": 1971,
+    "created_at": 1764000000,
+    "content": "0q6YOWd25ASklbPccECFjzAJolh748IAJ9ZE6GBd3KWPK6GK4SSa5cUwJaEoIZrF//yhrEPaN/KMRwaPcWK5cZQTUTvcSz5tRGKPmPkf7Ff+gvwp3ymMxSBgH7mLNPuAzN2clJEdX37LUw2Jx7geurZtIwTLg8I/aHUPa39jJBoSd+4wnxiAplHjOEI9/0/LLYM1mbPx+LGUxYvJoIMLZjphjCg73xHU43hYQ8+fMTskDzqLiXlE8Ooz0ym2Irp1syAnxa7uFe0rGP2H6u34LGg06TlbZ5WvczZemTuyqcw=?iv=D9BTObS01Y7g28wZtvfUxw==",
+    "tags": [
+        [
+            "h",
+            "035888c199a5196810035001eb8b51a41218cde33349819e2f45d7329a6fb832ee"
+        ],
+        [
+            "d",
+            "f67120e8fbad300febf87b76e43903a6072f2fa58cd953c2292086f7db075520"
+        ]
+    ],
+    "pubkey": "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02",
+    "id": "03e5fa6bd0045473ec9b2ef18dda24b32443c7793a52fb21ac5bfdc8f21d1b20",
+    "sig": "c219c3b8c07fe526b08d09ae649ac8fca100427c5195e3309b1ef5c56e4ba67275a0879f20ab35bdc5c51da41a36e5e83d229c8f8d2905825678370eb67a453d"
+}
