@@ -9,6 +9,7 @@ mod flow;
 mod identity;
 mod money;
 mod relay;
+mod social;
 
 use std::fs;
 use std::io::Read;
@@ -65,6 +66,12 @@ enum Command {
     /// Web of Trust: rate people and read their reputation.
     #[command(subcommand)]
     Wot(money::WotCmd),
+    /// Encrypted messages with attachments, to send documents and contract files.
+    #[command(subcommand)]
+    Msg(social::MsgCmd),
+    /// Marketplace: offers, requests and arbitrators (NIP-99 listings).
+    #[command(subcommand)]
+    Market(social::MarketCmd),
 }
 
 #[derive(Subcommand)]
@@ -215,6 +222,8 @@ async fn run(cli: Cli) -> Result<Output> {
         Command::Collateral(cmd) => money::collateral(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
         Command::Spend(cmd) => money::spend(cmd, &cli.relays, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
         Command::Wot(cmd) => money::wot(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
+        Command::Msg(cmd) => social::msg(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
+        Command::Market(cmd) => social::market(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
     }
 }
 

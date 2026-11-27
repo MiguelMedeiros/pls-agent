@@ -8,6 +8,7 @@ pub mod hash;
 pub mod keys;
 pub mod multisig;
 pub mod protocol;
+pub mod social;
 pub mod spend;
 pub mod wallet;
 
