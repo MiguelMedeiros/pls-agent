@@ -29,13 +29,13 @@ pub struct Document {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collateral {
     pub network: String,
-    #[serde(rename = "type")]
-    pub kind: String,
     #[serde(rename = "arbitratorsQuorum")]
     pub arbitrators_quorum: u32,
     #[serde(rename = "multisigAddress")]
     pub multisig_address: String,
     pub pubkeys: Pubkeys,
+    #[serde(rename = "type")]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,11 +47,13 @@ pub struct Communication {
 
 /// The part of the contract that every party signs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Field order matches the web app's export (zod schema order), so a file
+// written here can be byte-identical to one the web app writes.
 pub struct UnsignedContract {
-    pub version: u32,
-    pub document: Document,
     pub collateral: Collateral,
     pub communication: Communication,
+    pub document: Document,
+    pub version: u32,
 }
 
 /// A contract file: the signed body plus signatures keyed by x-only pubkey hex.
@@ -137,6 +139,20 @@ pub struct Verification {
 }
 
 impl Contract {
+    /// The file text, as the web app's export writes it:
+    /// `JSON.stringify(contract, null, 4)`, no trailing newline.
+    ///
+    /// Spend requests are found by the SHA-256 of this file, so every party
+    /// must keep the exact same file.
+    pub fn to_file_string(&self) -> Result<String> {
+        use serde::Serialize as _;
+        let mut buf = Vec::new();
+        let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        let mut ser = serde_json::Serializer::with_formatter(&mut buf, fmt);
+        self.serialize(&mut ser)?;
+        Ok(String::from_utf8(buf)?)
+    }
+
     pub fn from_json(text: &str) -> Result<Self> {
         let c: Contract = serde_json::from_str(text).context("not a PLS contract file")?;
         Ok(c)

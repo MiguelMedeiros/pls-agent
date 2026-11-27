@@ -11,6 +11,18 @@ import multisigGen from "pls-bitcoin-lib";
 import * as ecpairLib from "ecpair";
 import * as ecc from "tiny-secp256k1";
 import { finalizeEvent, getPublicKey, nip04 } from "nostr-tools";
+import { z } from "zod";
+
+// Schema copied from pls-lib (pls-core, pls-bitcoin testnet, pls-nostr), so the
+// export below has the web app's key order.
+const PubkeysSchema = z.object({ clients: z.array(z.string()).min(2), arbitrators: z.array(z.string()).min(1) }).catchall(z.array(z.string()).min(1));
+const collateralSchema = z.object({ network: z.literal("bitcoin_testnet"), arbitratorsQuorum: z.number(), multisigAddress: z.string(), pubkeys: PubkeysSchema, type: z.literal("taproot-v0") });
+const contractSchema = z.object({
+  collateral: z.discriminatedUnion("network", [collateralSchema]),
+  communication: z.discriminatedUnion("type", [z.object({ type: z.literal("nostr"), identifiers: PubkeysSchema })]),
+  document: z.object({ fileHash: z.string(), pubkeys: PubkeysSchema }),
+  version: z.literal(0),
+}).merge(z.object({ signatures: z.record(z.string()) }));
 
 const ECPair = (ecpairLib.ECPairFactory ?? ecpairLib.default)(ecc);
 const out = process.argv[2];
@@ -65,7 +77,8 @@ const unsigned = {
 };
 const digest = hashFromJSON(unsigned);
 const signatures = {};
-for (const n of names) signatures[pk[n]] = Buffer.from(ECPair.fromPrivateKey(sk[n]).signSchnorr(digest)).toString("hex");
+// Sorted, as the CLI keeps them. The web app keeps arrival order.
+for (const n of [...names].sort((a, b) => (pk[a] < pk[b] ? -1 : 1))) signatures[pk[n]] = Buffer.from(ECPair.fromPrivateKey(sk[n]).signSchnorr(digest)).toString("hex");
 
 // contract/join handleApprove: bob's approval sent to alice.
 const approvalPayload = JSON.stringify({ signature: signatures[pk.bob], fileHash });
@@ -79,5 +92,7 @@ write("keys.json", { note: "Public test keys. Never use for real funds.", secret
 write("request.json", request);
 write("approval_bob_to_alice.json", approval);
 write("contract.json", { ...unsigned, signatures });
+// exportContract: JSON.stringify(contractSchema.parse(...), null, 4), no newline.
+writeFileSync(`${out}/contract_export.json`, JSON.stringify(contractSchema.parse({ ...unsigned, privateBlindingKey: "x", signatures }), null, 4));
 write("expected.json", { fileHash, digest: digest.toString("hex"), multisigAddress });
 console.log("fixtures written to", out);

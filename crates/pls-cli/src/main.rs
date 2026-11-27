@@ -4,8 +4,10 @@
 //! so an AI agent can drive the whole flow. Errors in JSON mode are
 //! `{"ok": false, "error": "..."}` with exit code 1.
 
+mod esplora;
 mod flow;
 mod identity;
+mod money;
 mod relay;
 
 use std::fs;
@@ -32,6 +34,10 @@ struct Cli {
     #[arg(long = "relay", global = true, env = "PLS_RELAYS", value_delimiter = ',')]
     relays: Vec<String>,
 
+    /// Esplora API URL. Defaults to mempool.space for the contract's network.
+    #[arg(long, global = true, env = "PLS_ESPLORA")]
+    esplora: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -47,6 +53,18 @@ enum Command {
     /// Create, sign and check contracts.
     #[command(subcommand)]
     Contract(ContractCmd),
+    /// Your own Bitcoin address, to receive coins and fund collateral.
+    #[command(subcommand)]
+    Wallet(money::WalletCmd),
+    /// A contract's collateral: balance and deposit.
+    #[command(subcommand)]
+    Collateral(money::CollateralCmd),
+    /// Move the collateral: settle (both clients) or resolve a dispute (one client + arbitrators).
+    #[command(subcommand)]
+    Spend(money::SpendCmd),
+    /// Web of Trust: rate people and read their reputation.
+    #[command(subcommand)]
+    Wot(money::WotCmd),
 }
 
 #[derive(Subcommand)]
@@ -193,6 +211,10 @@ async fn run(cli: Cli) -> Result<Output> {
             out(json!({ "file": file, "fileHash": h }), h)
         }
         Command::Contract(cmd) => contract(cmd, &cli.relays).await,
+        Command::Wallet(cmd) => money::wallet(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
+        Command::Collateral(cmd) => money::collateral(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
+        Command::Spend(cmd) => money::spend(cmd, &cli.relays, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
+        Command::Wot(cmd) => money::wot(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
     }
 }
 
@@ -249,7 +271,7 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
         ContractCmd::New { terms, out: path } => {
             let c = terms_to_contract(&terms)?;
             let file = Contract { body: c, signatures: Default::default() };
-            let text = serde_json::to_string_pretty(&file)?;
+            let text = file.to_file_string()?;
             if let Some(p) = &path {
                 fs::write(p, &text)?;
             }
@@ -270,7 +292,7 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
             let (me, sig) = c.body.sign(&id.secret_bytes())?;
             c.signatures.insert(me.clone(), sig.clone());
             let dest = path.unwrap_or(file);
-            fs::write(&dest, serde_json::to_string_pretty(&c)?)?;
+            fs::write(&dest, c.to_file_string()?)?;
             let v = c.verify(None)?;
             out(
                 json!({ "signer": me, "signature": sig, "saved_to": dest, "missing": v.missing, "complete": v.complete }),
@@ -318,7 +340,7 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
             let file = Contract { body: f.contract, signatures: f.signatures };
             let v = file.verify(Some(&h))?;
             if let Some(p) = &path {
-                fs::write(p, serde_json::to_string_pretty(&file)?)?;
+                fs::write(p, file.to_file_string()?)?;
             }
             out(
                 json!({ "contract": file, "verification": v, "bad_signatures": f.bad_signatures, "saved_to": path }),
@@ -361,13 +383,13 @@ fn terms_to_contract(t: &Terms) -> Result<UnsignedContract> {
     })
 }
 
-fn file_hash(path: &Path) -> Result<String> {
+pub(crate) fn file_hash(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     Ok(encode_hex(&hash::hash_bytes(&bytes)))
 }
 
 /// Accepts a hex id, `note1`/`nevent1`, or a web join link.
-fn parse_event_id(input: &str) -> Result<EventId> {
+pub(crate) fn parse_event_id(input: &str) -> Result<EventId> {
     let s = input.trim();
     let s = s.rsplit("eventId=").next().unwrap_or(s);
     EventId::parse(s).with_context(|| format!("not an event id: {input}"))
