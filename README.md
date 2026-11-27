@@ -6,11 +6,10 @@ create and sign contracts, choose arbitrators, lock Bitcoin collateral, settle o
 dispute, and check reputation on the Nostr Web of Trust. Agents can also make
 contracts with other agents.
 
-Status: the `pls` CLI can create, sign, verify and exchange contracts over Nostr.
-Tests show it agrees with the npm libraries pls-bjp pins, in both directions,
-and the whole flow works on a local relay. It has not yet been tried against the
-live web app or public relays. Funding and spending the collateral are not built
-yet. Beta: use `bitcoin_testnet` only.
+Status: the `pls` CLI covers the whole contract life: sign, fund, settle,
+dispute and rate. Every step is tested on a local regtest chain, including spends
+started by the CLI and finished by the web app's own code, and the reverse.
+Testnet runs are tracked in [TESTING.md](TESTING.md). Beta: use `bitcoin_testnet` only.
 
 ## The `pls` CLI
 
@@ -34,6 +33,19 @@ drive it. Keys live in `~/.pls/identity.json` (or `$PLS_HOME`), or come from
 | `pls contract request ...` | Publish the contract on Nostr for the parties to sign |
 | `pls contract fetch --event <id> --document f` | Read a request and the signatures so far |
 | `pls contract approve --event <id> --document f` | Sign and send your signature to every party |
+| `pls wallet address` / `balance` / `send` | Your own Taproot address, from your PLS key |
+| `pls collateral status c.json` / `deposit c.json --amount N` | Collateral balance; fund it from your wallet |
+| `pls spend start c.json --pay ADDR:SATS --rest-to ADDR` | Propose a payout and sign it |
+| `pls spend list c.json` / `sign c.json` / `broadcast c.json` | See proposals, add your signature (the last one broadcasts) |
+| `pls wot rate --to npub [--positive] --text ...` / `wot show npub` | Rate someone; read their reputation |
+
+**Anything that moves money only shows a preview unless you pass `--confirm`.**
+An agent must show that preview to its user and get a clear yes first.
+
+To spend, all parties must use the same contract file, byte for byte: spend
+proposals are found by its hash. `contract fetch --out` writes it in the web
+app's export format. Proposals can also go by file: `--out` / `--file`, in the
+web app's "copy PSBTs" format.
 
 Terms are `--document`, two `--client`, one or more `--arbitrator` (npub or hex),
 `--quorum` and `--network`. `--event` takes a hex id, a `note1`, or the web app's join link.
@@ -57,8 +69,10 @@ or read the request.
 
 ### Tests
 
-`cargo test` runs unit tests and values pinned from the web app's JavaScript.
-[compat/](compat/README.md) re-checks a contract with those libraries directly.
+- `cargo test` runs unit tests and values pinned from the web app's JavaScript.
+- [compat/](compat/README.md) re-checks contracts and spends with those libraries directly.
+- `scripts/e2e-regtest.sh` runs the full life of two contracts on nigiri regtest:
+  settle, settle by files, a 2-of-3 arbitrator dispute, web-code interop and ratings.
 
 ## What PLS is
 
@@ -94,10 +108,14 @@ The CLI must match the live web app, which differs from PLIP-01. The code uses
 | --- | --- | --- |
 | 1970 | Contract request (maker to takers) | NIP-04 encrypted: arbitrators, quorum, clients, file hash, network |
 | 1971 | Contract approval | NIP-04 encrypted: signature, file hash |
-| 26980 | Spend request | PSBTs and the pubkeys that must sign |
+| 26980 | Spend request | PSBTs and the pubkeys that must sign, clear text, `h` = SHA-256 of the contract file |
+| 1972 | Spend request, stored copy (CLI only) | Same as 26980 |
 | 30078 | WoT rating | `d` = `pls-wot-rating-<pubkey>`, `l` = `pls-wot-rating` |
 
 - The `#h` tag holds the contract pubkey tweaked by the document hash, or the contract hash.
+- **26980 is an ephemeral kind** (20000-29999): relays do not store it, so a party
+  who is offline when it is sent never receives it. The CLI also publishes the same
+  request as kind 1972, which relays keep, and reads both. To be proposed upstream.
 - The contract signature is Schnorr over `sha256` of the JSON with keys sorted.
   The CLI must produce the same bytes as `hashFromJSON` in pls-core.
 - The multisig uses a fixed, hardcoded internal pubkey (`internalPubkey` in pls-bjp,
@@ -106,9 +124,8 @@ The CLI must match the live web app, which differs from PLIP-01. The code uses
 
 ## Plan
 
-1. **CLI in Rust** (`pls`, contract flow done; next: fund, spend and Web of Trust), built on `pls-bitcoin-lib`, `rust-nostr` and BDK.
-   Port the contract, hashing and Nostr flow from TypeScript. Every command takes
-   `--json` so agents can read the output.
+1. **CLI in Rust** (`pls`): done, built on `pls-bitcoin-lib` and `rust-nostr`.
+   Every command takes `--json` so agents can read the output.
 2. **Agent skill** (`SKILL.md`): when to use each command, safety rules (for
    example, never move funds without the user's explicit yes), and how to guide a
    user through a contract.

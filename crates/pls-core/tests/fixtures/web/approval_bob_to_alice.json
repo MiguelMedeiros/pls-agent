@@ -1,7 +1,7 @@
 {
     "kind": 1971,
     "created_at": 1764000000,
-    "content": "0q6YOWd25ASklbPccECFjzAJolh748IAJ9ZE6GBd3KWPK6GK4SSa5cUwJaEoIZrF//yhrEPaN/KMRwaPcWK5cZQTUTvcSz5tRGKPmPkf7Ff+gvwp3ymMxSBgH7mLNPuAzN2clJEdX37LUw2Jx7geurZtIwTLg8I/aHUPa39jJBoSd+4wnxiAplHjOEI9/0/LLYM1mbPx+LGUxYvJoIMLZjphjCg73xHU43hYQ8+fMTskDzqLiXlE8Ooz0ym2Irp1syAnxa7uFe0rGP2H6u34LGg06TlbZ5WvczZemTuyqcw=?iv=D9BTObS01Y7g28wZtvfUxw==",
+    "content": "A45L/jRTHhMcK+3JjxMA0QHS1kbR5kg3xiEwwkE8PVBaZJT3dRvU2JrTWk/GS1ImSE2X3eu9ckITBZEEVtw7ktd+RMtoUcIg/fRbwUl9+i6pjSPsfa0+7QyQI20RHrkjkgTtU7gjXzbrNtnxUOMwsN7Z5pWKkpndWiiYjMVFQv+9jRb997Fv6GY5cCj6Jxx0ZmLYEWH+MHYRGVsXZJQKkjbFYDxib0Ybg2MppF1r9/KN51w5d6bikSh5XuLKJCP6k6khqQbxiWfeo0uSHt36GtnFvquXe0+58PedRjvBuLM=?iv=CYOR2fJcXZgdedduw1FTJQ==",
     "tags": [
         [
             "h",
@@ -9,10 +9,10 @@
         ],
         [
             "d",
-            "f67120e8fbad300febf87b76e43903a6072f2fa58cd953c2292086f7db075520"
+            "41b31964bac7d04a907064cf6b702019eaf7442205b721b85603f4bd8e740b0d"
         ]
     ],
     "pubkey": "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02",
-    "id": "03e5fa6bd0045473ec9b2ef18dda24b32443c7793a52fb21ac5bfdc8f21d1b20",
-    "sig": "c219c3b8c07fe526b08d09ae649ac8fca100427c5195e3309b1ef5c56e4ba67275a0879f20ab35bdc5c51da41a36e5e83d229c8f8d2905825678370eb67a453d"
+    "id": "b569efddd2e51df5c689abceb9d625fdfb817b121d9b486951eccbc708a871d1",
+    "sig": "9b37e7dac563d63e8142288388f0bfef601d38de87a3b94c501c26f068a2ca297c64521b33968621060596177733dab9c37d16f4050cf053a9cc6e26251764ff"
 }

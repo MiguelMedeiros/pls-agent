@@ -1,0 +1,51 @@
+{
+    "collateral": {
+        "network": "bitcoin_testnet",
+        "arbitratorsQuorum": 1,
+        "multisigAddress": "tb1peee6u3ujgrdgm76tgzaug5d87ny2fgd50kcha4cepg50uaktsrysv560a4",
+        "pubkeys": {
+            "clients": [
+                "ec8d4af0b74a7105b2a2101962e11dccc18737e9354e5d7cfa63f43b628d7ce1",
+                "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02"
+            ],
+            "arbitrators": [
+                "ec6e3396c9fa0e9fa11092968854d1b61acc823bbb0c069f6ecaa68c8f7e4f7b",
+                "74ebf68044dac9ab28383b395d4762b373bbde9ed5a50d68a5cd001d59577389"
+            ]
+        },
+        "type": "taproot-v0"
+    },
+    "communication": {
+        "type": "nostr",
+        "identifiers": {
+            "clients": [
+                "ec8d4af0b74a7105b2a2101962e11dccc18737e9354e5d7cfa63f43b628d7ce1",
+                "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02"
+            ],
+            "arbitrators": [
+                "ec6e3396c9fa0e9fa11092968854d1b61acc823bbb0c069f6ecaa68c8f7e4f7b",
+                "74ebf68044dac9ab28383b395d4762b373bbde9ed5a50d68a5cd001d59577389"
+            ]
+        }
+    },
+    "document": {
+        "fileHash": "2af0626b060567c52ecbaa98afd0c45d70c320b21409d520c7e3690242a8432e",
+        "pubkeys": {
+            "clients": [
+                "ec8d4af0b74a7105b2a2101962e11dccc18737e9354e5d7cfa63f43b628d7ce1",
+                "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02"
+            ],
+            "arbitrators": [
+                "ec6e3396c9fa0e9fa11092968854d1b61acc823bbb0c069f6ecaa68c8f7e4f7b",
+                "74ebf68044dac9ab28383b395d4762b373bbde9ed5a50d68a5cd001d59577389"
+            ]
+        }
+    },
+    "version": 0,
+    "signatures": {
+        "74ebf68044dac9ab28383b395d4762b373bbde9ed5a50d68a5cd001d59577389": "fc0db1f3305ce4c4040fb0d92271dea586ffe2689929a3c43fb09933e93ae5399abfa1195fcd426a1f6a67f2c8576df9a5e966f7509b3c0a6c4e3cad463b6911",
+        "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02": "0c0140c331a214c85681a6ab65bd51d7ac9cbff8ee99a561d6dfc0ee0f260e9dfd07a2b2070df05ac2528c3c220e2101ca6eb771d5e5f43c1a8ae20a17fe57af",
+        "ec6e3396c9fa0e9fa11092968854d1b61acc823bbb0c069f6ecaa68c8f7e4f7b": "ccaabcc95adbd667be4783eb6c59edfd6fc60b629642c01dda3d05ab6145b909444e4cc61f2fa32b6e5a54c4a6eb50e2229c41543dd6fae3f37e4aa3d59bf4f9",
+        "ec8d4af0b74a7105b2a2101962e11dccc18737e9354e5d7cfa63f43b628d7ce1": "4f26ad10813731b79c890107b4d1f6a98af7d13d82c8df0f7859be22334bcf6ba81d11e2f66893912a6521985b9785f22001c0394cb71919944aca39e9338936"
+    }
+}

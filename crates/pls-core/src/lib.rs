@@ -8,5 +8,7 @@ pub mod hash;
 pub mod keys;
 pub mod multisig;
 pub mod protocol;
+pub mod spend;
+pub mod wallet;
 
 pub use nostr;
