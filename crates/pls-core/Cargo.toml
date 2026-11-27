@@ -1,0 +1,16 @@
+[package]
+name = "pls-core"
+description = "Private Law Society contract logic, compatible with the pls-bjp web app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bitcoin.workspace = true
+indexmap.workspace = true
+nostr.workspace = true
+pls-bitcoin-lib.workspace = true
+serde.workspace = true
+serde_json.workspace = true

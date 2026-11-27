@@ -1,0 +1,14 @@
+{
+  "name": "pls-agent-compat",
+  "private": true,
+  "type": "module",
+  "description": "Checks the Rust CLI against the libraries the pls-bjp web app uses",
+  "scripts": { "check": "node check.mjs" },
+  "dependencies": {
+    "bitcoinjs-lib": "6.1.4",
+    "ecpair": "2.1.0",
+    "nostr-tools": "2.7.1",
+    "pls-bitcoin-lib": "0.4.1",
+    "tiny-secp256k1": "2.2.3"
+  }
+}

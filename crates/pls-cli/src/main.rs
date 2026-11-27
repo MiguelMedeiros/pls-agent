@@ -1,0 +1,373 @@
+//! `pls`: Private Law Society contracts from the command line.
+//!
+//! Every command accepts `--json` and then prints one JSON object on stdout,
+//! so an AI agent can drive the whole flow. Errors in JSON mode are
+//! `{"ok": false, "error": "..."}` with exit code 1.
+
+mod flow;
+mod identity;
+mod relay;
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use nostr_sdk::prelude::{EventId, ToBech32};
+use pls_core::contract::{Contract, NewContract, UnsignedContract};
+use pls_core::keys::{encode_hex, to_npub};
+use pls_core::protocol::WEB_JOIN_URL;
+use pls_core::{hash, multisig};
+use serde_json::{json, Value};
+
+#[derive(Parser)]
+#[command(name = "pls", version, about = "Private Law Society contracts: Bitcoin collateral, chosen arbitrators, Nostr coordination")]
+struct Cli {
+    /// Print one JSON object on stdout (for scripts and AI agents).
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Nostr relay to use; repeat for more. Defaults to the web app's relays.
+    #[arg(long = "relay", global = true, env = "PLS_RELAYS", value_delimiter = ',')]
+    relays: Vec<String>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Your identity: one key for Nostr, signing and collateral.
+    #[command(subcommand)]
+    Keys(KeysCmd),
+    /// The contract document (any file: txt, pdf...).
+    #[command(subcommand)]
+    Doc(DocCmd),
+    /// Create, sign and check contracts.
+    #[command(subcommand)]
+    Contract(ContractCmd),
+}
+
+#[derive(Subcommand)]
+enum KeysCmd {
+    /// Create a new key from a fresh 12-word mnemonic.
+    New {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Import a mnemonic, nsec or hex secret, read from stdin.
+    Import {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show your public key (safe to share).
+    Show,
+    /// Print your secret words or nsec. Only for the user to write down.
+    Backup {
+        /// Required: confirms the secret will be shown on screen.
+        #[arg(long)]
+        reveal: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocCmd {
+    /// SHA-256 of the document, as stored in the contract.
+    Hash { file: PathBuf },
+}
+
+#[derive(Args)]
+struct Terms {
+    /// The contract document.
+    #[arg(long)]
+    document: PathBuf,
+    /// A client (party): npub or hex. Give exactly two.
+    #[arg(long = "client", required = true, num_args = 1)]
+    clients: Vec<String>,
+    /// An arbitrator: npub or hex. Give one or more.
+    #[arg(long = "arbitrator", required = true, num_args = 1)]
+    arbitrators: Vec<String>,
+    /// How many arbitrators must join one client to move the collateral.
+    #[arg(long)]
+    quorum: u32,
+    /// bitcoin or bitcoin_testnet.
+    #[arg(long, default_value = "bitcoin_testnet")]
+    network: String,
+}
+
+#[derive(Subcommand)]
+enum ContractCmd {
+    /// Build an unsigned contract file offline.
+    New {
+        #[command(flatten)]
+        terms: Terms,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Add your signature to a contract file.
+    Sign {
+        file: PathBuf,
+        /// Write here instead of updating the file in place.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Check a contract file: address, document and every signature.
+    Verify {
+        file: PathBuf,
+        #[arg(long)]
+        document: Option<PathBuf>,
+    },
+    /// Show the collateral address for some terms.
+    Address {
+        #[command(flatten)]
+        terms: Terms,
+    },
+    /// Publish a contract request on Nostr for the parties to sign.
+    Request {
+        #[command(flatten)]
+        terms: Terms,
+    },
+    /// Fetch a request and its signatures from Nostr.
+    Fetch {
+        /// Event id from `pls contract request` or the web app's join link.
+        #[arg(long)]
+        event: String,
+        #[arg(long)]
+        document: PathBuf,
+        /// Save the contract with the signatures found.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Sign a request and send your signature to every party.
+    Approve {
+        #[arg(long)]
+        event: String,
+        #[arg(long)]
+        document: PathBuf,
+    },
+}
+
+/// What a command returns: data for `--json`, text for people.
+struct Output {
+    data: Value,
+    text: String,
+}
+
+fn out(data: Value, text: impl Into<String>) -> Result<Output> {
+    Ok(Output { data, text: text.into() })
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    let json = cli.json;
+    match run(cli).await {
+        Ok(o) => {
+            if json {
+                let mut data = o.data;
+                if let Value::Object(map) = &mut data {
+                    map.insert("ok".into(), Value::Bool(true));
+                }
+                println!("{}", serde_json::to_string_pretty(&data).unwrap());
+            } else {
+                println!("{}", o.text);
+            }
+        }
+        Err(e) => {
+            if json {
+                println!("{}", json!({ "ok": false, "error": format!("{e:#}") }));
+            } else {
+                eprintln!("error: {e:#}");
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<Output> {
+    match cli.command {
+        Command::Keys(cmd) => keys(cmd),
+        Command::Doc(DocCmd::Hash { file }) => {
+            let h = file_hash(&file)?;
+            out(json!({ "file": file, "fileHash": h }), h)
+        }
+        Command::Contract(cmd) => contract(cmd, &cli.relays).await,
+    }
+}
+
+fn keys(cmd: KeysCmd) -> Result<Output> {
+    match cmd {
+        KeysCmd::New { force } => {
+            let id = identity::generate()?;
+            let path = identity::save(&id, force)?;
+            let pk = id.pubkey_hex();
+            out(
+                json!({ "pubkey": pk, "npub": to_npub(&pk)?, "saved_to": path,
+                        "next": "Ask the user to run `pls keys backup --reveal` in their own terminal and write the words down." }),
+                format!("New key saved to {}\nnpub: {}\nBack it up now: pls keys backup --reveal", path.display(), to_npub(&pk)?),
+            )
+        }
+        KeysCmd::Import { force } => {
+            let mut secret = String::new();
+            std::io::stdin().read_to_string(&mut secret)?;
+            let id = identity::from_secret(&secret)?;
+            let path = identity::save(&id, force)?;
+            let pk = id.pubkey_hex();
+            out(
+                json!({ "pubkey": pk, "npub": to_npub(&pk)?, "saved_to": path }),
+                format!("Key imported to {}\nnpub: {}", path.display(), to_npub(&pk)?),
+            )
+        }
+        KeysCmd::Show => {
+            let id = identity::load()?;
+            let pk = id.pubkey_hex();
+            out(
+                json!({ "pubkey": pk, "npub": to_npub(&pk)?, "home": identity::home()? }),
+                format!("npub: {}\nhex:  {}", to_npub(&pk)?, pk),
+            )
+        }
+        KeysCmd::Backup { reveal } => {
+            if !reveal {
+                bail!("this prints your secret; run `pls keys backup --reveal` yourself, never paste the output into a chat");
+            }
+            let id = identity::load()?;
+            let nsec = id.keys.secret_key().to_bech32()?;
+            out(
+                json!({ "mnemonic": id.mnemonic, "nsec": nsec }),
+                match &id.mnemonic {
+                    Some(m) => format!("Write these words down and keep them offline:\n\n{m}\n"),
+                    None => format!("This key has no mnemonic. Keep this offline:\n\n{nsec}\n"),
+                },
+            )
+        }
+    }
+}
+
+async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
+    match cmd {
+        ContractCmd::New { terms, out: path } => {
+            let c = terms_to_contract(&terms)?;
+            let file = Contract { body: c, signatures: Default::default() };
+            let text = serde_json::to_string_pretty(&file)?;
+            if let Some(p) = &path {
+                fs::write(p, &text)?;
+            }
+            let digest = encode_hex(&file.body.digest()?);
+            out(
+                json!({ "contract": file, "digest": digest, "saved_to": path,
+                        "multisigAddress": file.body.collateral.multisig_address }),
+                match &path {
+                    Some(p) => format!("Contract saved to {}\nCollateral address: {}\nEach party signs with: pls contract sign {}",
+                        p.display(), file.body.collateral.multisig_address, p.display()),
+                    None => text,
+                },
+            )
+        }
+        ContractCmd::Sign { file, out: path } => {
+            let mut c = Contract::from_json(&fs::read_to_string(&file)?)?;
+            let id = identity::load()?;
+            let (me, sig) = c.body.sign(&id.secret_bytes())?;
+            c.signatures.insert(me.clone(), sig.clone());
+            let dest = path.unwrap_or(file);
+            fs::write(&dest, serde_json::to_string_pretty(&c)?)?;
+            let v = c.verify(None)?;
+            out(
+                json!({ "signer": me, "signature": sig, "saved_to": dest, "missing": v.missing, "complete": v.complete }),
+                format!("Signed as {}. Still missing: {}", to_npub(&me)?, v.missing.len()),
+            )
+        }
+        ContractCmd::Verify { file, document } => {
+            let c = Contract::from_json(&fs::read_to_string(&file)?)?;
+            let doc_hash = document.as_deref().map(file_hash).transpose()?;
+            let v = c.verify(doc_hash.as_deref())?;
+            let text = format!(
+                "valid: {}\ncomplete: {}\nsigned: {}/{}\nproblems: {}",
+                v.valid, v.complete, v.signed.len(), v.signed.len() + v.missing.len() + v.invalid.len(),
+                if v.problems.is_empty() { "none".into() } else { v.problems.join("; ") }
+            );
+            out(serde_json::to_value(&v)?, text)
+        }
+        ContractCmd::Address { terms } => {
+            let c = terms_to_contract(&terms)?;
+            let a = c.collateral.multisig_address;
+            out(json!({ "multisigAddress": a, "network": c.collateral.network }), a)
+        }
+        ContractCmd::Request { terms } => {
+            let c = terms_to_contract(&terms)?;
+            let relays = relay::Relays::connect(relays).await?;
+            let res = flow::request(&relays, &c).await;
+            relays.close().await;
+            let (id, sent) = res?;
+            let link = format!("{WEB_JOIN_URL}{}", id.to_hex());
+            out(
+                json!({ "event_id": id.to_hex(), "join_url": link, "sent": sent,
+                        "multisigAddress": c.collateral.multisig_address, "contract": c,
+                        "next": "Send every party the event id and the exact document file. Each runs `pls contract approve` or opens join_url." }),
+                format!("Request published.\nEvent id: {}\nWeb link: {}\nSend each party this id and the exact document file.", id.to_hex(), link),
+            )
+        }
+        ContractCmd::Fetch { event, document, out: path } => {
+            let id = identity::load()?;
+            let event_id = parse_event_id(&event)?;
+            let h = file_hash(&document)?;
+            let relays = relay::Relays::connect(relays).await?;
+            let res = flow::fetch(&relays, &id, &event_id, &h).await;
+            relays.close().await;
+            let f = res?;
+            let file = Contract { body: f.contract, signatures: f.signatures };
+            let v = file.verify(Some(&h))?;
+            if let Some(p) = &path {
+                fs::write(p, serde_json::to_string_pretty(&file)?)?;
+            }
+            out(
+                json!({ "contract": file, "verification": v, "bad_signatures": f.bad_signatures, "saved_to": path }),
+                format!(
+                    "Collateral: {} on {} ({} of {} arbitrators with one client)\nSigned: {}\nMissing: {}",
+                    file.body.collateral.multisig_address, file.body.collateral.network,
+                    file.body.collateral.arbitrators_quorum, file.body.document.pubkeys.arbitrators.len(),
+                    v.signed.len(), v.missing.len()
+                ),
+            )
+        }
+        ContractCmd::Approve { event, document } => {
+            let id = identity::load()?;
+            let event_id = parse_event_id(&event)?;
+            let h = file_hash(&document)?;
+            let relays = relay::Relays::connect(relays).await?;
+            let res = async {
+                let f = flow::fetch(&relays, &id, &event_id, &h).await?;
+                flow::approve(&relays, &id, &event_id, &f.contract).await
+            }
+            .await;
+            relays.close().await;
+            let sent = res?;
+            out(sent, "Signature sent to every party.")
+        }
+    }
+}
+
+fn terms_to_contract(t: &Terms) -> Result<UnsignedContract> {
+    if !multisig::NETWORKS.contains(&t.network.as_str()) {
+        multisig::btc_network(&t.network)?;
+    }
+    UnsignedContract::new(NewContract {
+        file_hash: file_hash(&t.document)?,
+        clients: t.clients.clone(),
+        arbitrators: t.arbitrators.clone(),
+        quorum: t.quorum,
+        network: t.network.clone(),
+    })
+}
+
+fn file_hash(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    Ok(encode_hex(&hash::hash_bytes(&bytes)))
+}
+
+/// Accepts a hex id, `note1`/`nevent1`, or a web join link.
+fn parse_event_id(input: &str) -> Result<EventId> {
+    let s = input.trim();
+    let s = s.rsplit("eventId=").next().unwrap_or(s);
+    EventId::parse(s).with_context(|| format!("not an event id: {input}"))
+}

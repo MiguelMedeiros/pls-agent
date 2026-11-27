@@ -1,0 +1,114 @@
+//! The user's key, stored on disk.
+//!
+//! One secp256k1 key is the person's Nostr identity, contract signing key and
+//! multisig key, as in the web app. It is derived from a BIP-39 mnemonic with
+//! NIP-06, so the same words restore it in any Nostr client.
+
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::{bail, Context, Result};
+use nostr_sdk::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    /// Present when the key came from a mnemonic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mnemonic: Option<String>,
+    nsec: String,
+}
+
+pub struct Identity {
+    pub keys: Keys,
+    pub mnemonic: Option<String>,
+}
+
+impl Identity {
+    pub fn pubkey_hex(&self) -> String {
+        self.keys.public_key().to_hex()
+    }
+
+    pub fn secret_bytes(&self) -> [u8; 32] {
+        self.keys.secret_key().to_secret_bytes()
+    }
+}
+
+/// `$PLS_HOME`, or `~/.pls`.
+pub fn home() -> Result<PathBuf> {
+    if let Ok(dir) = std::env::var("PLS_HOME") {
+        return Ok(PathBuf::from(dir));
+    }
+    Ok(dirs::home_dir().context("no home directory")?.join(".pls"))
+}
+
+fn identity_path() -> Result<PathBuf> {
+    Ok(home()?.join("identity.json"))
+}
+
+/// Loads the key: `$PLS_NSEC` first, then the identity file.
+pub fn load() -> Result<Identity> {
+    if let Ok(secret) = std::env::var("PLS_NSEC") {
+        return from_secret(&secret);
+    }
+    let path = identity_path()?;
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("no identity yet; run `pls keys new` or `pls keys import` ({})", path.display()))?;
+    let stored: Stored = serde_json::from_str(&text).context("identity file is corrupt")?;
+    let keys = Keys::parse(&stored.nsec).context("identity file has an invalid key")?;
+    Ok(Identity { keys, mnemonic: stored.mnemonic })
+}
+
+/// Parses a mnemonic, an `nsec1...` or a 64-char hex secret.
+pub fn from_secret(input: &str) -> Result<Identity> {
+    let input = input.trim();
+    if input.split_whitespace().count() >= 12 {
+        let words = input.split_whitespace().collect::<Vec<_>>().join(" ");
+        let keys = Keys::from_mnemonic(&words, None).context("invalid mnemonic")?;
+        return Ok(Identity { keys, mnemonic: Some(words) });
+    }
+    let keys = Keys::parse(input).context("not a mnemonic, nsec or hex secret key")?;
+    Ok(Identity { keys, mnemonic: None })
+}
+
+/// A new key from a fresh 12-word mnemonic.
+pub fn generate() -> Result<Identity> {
+    let mnemonic = bip39::Mnemonic::generate(12)?.to_string();
+    from_secret(&mnemonic)
+}
+
+/// Writes the identity file with owner-only permissions.
+pub fn save(id: &Identity, force: bool) -> Result<PathBuf> {
+    let path = identity_path()?;
+    if path.exists() && !force {
+        bail!("an identity already exists at {}; pass --force to replace it (the old key is lost unless backed up)", path.display());
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    let stored = Stored {
+        mnemonic: id.mnemonic.clone(),
+        nsec: id.keys.secret_key().to_bech32()?,
+    };
+    let text = serde_json::to_string_pretty(&stored)?;
+    write_private(&path, &text)?;
+    Ok(path)
+}
+
+#[cfg(unix)]
+fn write_private(path: &PathBuf, text: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &PathBuf, text: &str) -> Result<()> {
+    fs::write(path, text)?;
+    Ok(())
+}
