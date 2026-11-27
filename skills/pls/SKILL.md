@@ -32,7 +32,7 @@ pls keys show || pls keys new
 ```
 
 After `keys new`, tell the user to write down their 12 words by running
-`pls keys backup` **in their own terminal**. Never run it yourself.
+`pls keys backup --reveal` **in their own terminal**. Never run it yourself.
 
 Always pass `--json` and read the output. Every command has `--help`. On error
 the JSON is `{"ok": false, "error": "..."}`. Read the error before retrying.
@@ -87,6 +87,8 @@ an event reads the network from the contract.
    would also take the other's money. Settle one before opening the next, or
    change an arbitrator or the quorum. The CLI refuses when the address already
    holds coins; never pass `--shared-address` without the user's yes.
+   If the user needs both deals open at once, give the second one a different
+   arbitrator.
 
 ## Workflows
 
