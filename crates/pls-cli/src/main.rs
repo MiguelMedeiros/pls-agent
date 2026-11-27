@@ -152,6 +152,9 @@ enum ContractCmd {
     Request {
         #[command(flatten)]
         terms: Terms,
+        /// Go ahead even if the collateral address already holds coins.
+        #[arg(long)]
+        shared_address: bool,
     },
     /// Fetch a request and its signatures from Nostr.
     Fetch {
@@ -177,6 +180,9 @@ enum ContractCmd {
         event: String,
         #[arg(long)]
         document: PathBuf,
+        /// Go ahead even if the collateral address already holds coins.
+        #[arg(long)]
+        shared_address: bool,
     },
 }
 
@@ -224,7 +230,7 @@ async fn run(cli: Cli) -> Result<Output> {
             let h = file_hash(&file)?;
             out(json!({ "file": file, "fileHash": h }), h)
         }
-        Command::Contract(cmd) => contract(cmd, &cli.relays).await,
+        Command::Contract(cmd) => contract(cmd, &cli.relays, cli.esplora.as_deref()).await,
         Command::Wallet(cmd) => money::wallet(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
         Command::Collateral(cmd) => money::collateral(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
         Command::Spend(cmd) => money::spend(cmd, &cli.relays, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
@@ -282,7 +288,28 @@ fn keys(cmd: KeysCmd) -> Result<Output> {
     }
 }
 
-async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
+/// Contracts with the same clients, arbitrators and quorum share one collateral
+/// address (the document is not part of it). If that address already holds
+/// coins, another contract is still open there, and a spend from either would
+/// take both. Refuses unless `allow`; returns a warning when it cannot check.
+async fn guard_shared_address(network: &str, address: &str, esplora: Option<&str>, allow: bool) -> Result<Option<String>> {
+    if allow {
+        return Ok(None);
+    }
+    let checked = async { esplora::Esplora::new(network, esplora)?.balance(address).await }.await;
+    match checked {
+        Ok(b) if b.confirmed + b.unconfirmed > 0 => anyhow::bail!(
+            "the collateral address {address} already holds {} sats, probably from another open contract with the same \
+             clients, arbitrators and quorum. Those contracts share one address, so a spend from either would take both. \
+             Settle the other contract first, or change an arbitrator or the quorum. Pass --shared-address to go ahead anyway",
+            b.confirmed + b.unconfirmed
+        ),
+        Ok(_) => Ok(None),
+        Err(e) => Ok(Some(format!("could not check whether the collateral address is already in use: {e:#}"))),
+    }
+}
+
+async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>) -> Result<Output> {
     match cmd {
         ContractCmd::New { terms, out: path } => {
             let c = terms_to_contract(&terms)?;
@@ -331,15 +358,16 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
             let a = c.collateral.multisig_address;
             out(json!({ "multisigAddress": a, "network": c.collateral.network }), a)
         }
-        ContractCmd::Request { terms } => {
+        ContractCmd::Request { terms, shared_address } => {
             let c = terms_to_contract(&terms)?;
+            let warning = guard_shared_address(&c.collateral.network, &c.collateral.multisig_address, esplora_url, shared_address).await?;
             let relays = relay::Relays::connect(relays).await?;
             let res = flow::request(&relays, &c).await;
             relays.close().await;
             let (id, sent) = res?;
             let link = format!("{WEB_JOIN_URL}{}", id.to_hex());
             out(
-                json!({ "event_id": id.to_hex(), "join_url": link, "sent": sent,
+                json!({ "event_id": id.to_hex(), "join_url": link, "sent": sent, "warning": warning,
                         "multisigAddress": c.collateral.multisig_address, "contract": c,
                         "next": "Send every party the event id and the exact document file. Each runs `pls contract approve` or opens join_url." }),
                 format!("Request published.\nEvent id: {}\nWeb link: {}\nSend each party this id and the exact document file.", id.to_hex(), link),
@@ -392,14 +420,18 @@ async fn contract(cmd: ContractCmd, relays: &[String]) -> Result<Output> {
                 ),
             )
         }
-        ContractCmd::Approve { event, document } => {
+        ContractCmd::Approve { event, document, shared_address } => {
             let id = identity::load()?;
             let event_id = parse_event_id(&event)?;
             let h = file_hash(&document)?;
             let relays = relay::Relays::connect(relays).await?;
             let res = async {
                 let f = flow::fetch(&relays, &id, &event_id, &h).await?;
-                flow::approve(&relays, &id, &event_id, &f.contract).await
+                let col = &f.contract.collateral;
+                let warning = guard_shared_address(&col.network, &col.multisig_address, esplora_url, shared_address).await?;
+                let mut sent = flow::approve(&relays, &id, &event_id, &f.contract).await?;
+                sent["warning"] = json!(warning);
+                anyhow::Ok(sent)
             }
             .await;
             relays.close().await;

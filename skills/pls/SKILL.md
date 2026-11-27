@@ -43,11 +43,17 @@ when it is there.
 `sleep`; use the built-in waits, each under 3 minutes:
 
 ```bash
-pls --json msg inbox --new --wait 170       # returns as soon as a new message arrives
-pls --json contract fetch ... --wait 170    # returns as soon as everyone has signed
+pls --json msg inbox --new --wait 100       # returns as soon as a new message arrives
+pls --json contract fetch ... --wait 100    # returns as soon as everyone has signed
 ```
 
-Repeat while you are still waiting, and tell your user how long it has been.
+Run one wait per shell call, and keep it below your shell's time limit. Repeat
+while you are still waiting, and tell your user how long it has been. Messages
+already shown by `--new` keep their files in `$PLS_HOME/inbox/<event-id>/`.
+
+**Network.** Only `contract request`, `contract new`, `contract address` and the
+`wallet` commands take `--network`. Every command that takes a contract file or
+an event reads the network from the contract.
 
 ## Rules you must follow
 
@@ -76,6 +82,11 @@ Repeat while you are still waiting, and tell your user how long it has been.
    it, and check every output address and amount against what was agreed.
 6. **The document's bytes are the contract.** Once hashed, do not edit,
    reformat or re-save it. Any change means a new contract.
+7. **One open contract per set of people.** Contracts with the same clients,
+   arbitrators and quorum share one collateral address, so a spend from one
+   would also take the other's money. Settle one before opening the next, or
+   change an arbitrator or the quorum. The CLI refuses when the address already
+   holds coins; never pass `--shared-address` without the user's yes.
 
 ## Workflows
 
@@ -151,7 +162,10 @@ pls --json contract request --document deal.txt --client <npubA> --client <npubB
   --arbitrator <npubArb> --quorum 1
 ```
 
-Every party approves with the exact document file. Use the attachment saved by
+Before approving, see what you would sign: `pls --json contract fetch --event
+<event_id> --document deal.txt` (no `--out`) shows the clients, arbitrators,
+quorum, network and collateral address. Every party approves with the exact
+document file. Use the attachment saved by
 `msg inbox` directly, or a copy with the same hash. Send the returned `event_id` (or `join_url` for someone using the web app) to the
 other parties by `msg`. Every party, including the maker, then signs:
 
@@ -189,7 +203,11 @@ confirmed before the work starts.
 
 ### 6. Settle (both clients agree)
 
-The first client proposes and signs:
+Get payout addresses by `msg` from each party (`pls wallet address` on their
+side). A message comes signed by its sender's npub, so an address in it really
+comes from them. Never take an address from a third party.
+
+The first client proposes, and `--confirm` also signs it:
 
 ```bash
 pls --json spend start contract.json --pay <addrA>:20000 --rest-to <addrB>   # preview
@@ -204,7 +222,10 @@ pls --json spend sign contract.json --event <id>              # preview: read ou
 pls --json spend sign contract.json --event <id> --confirm    # broadcasts if it completes
 ```
 
-The fee goes to miners. The CLI refuses fees over 10% of the collateral.
+`--rest-to` alone sends everything, minus the fee, to one address. Add `--pay
+ADDRESS:SATS` for a split. The fee goes to miners, and the CLI refuses fees over
+10% of the collateral. The last signer's output has the `txid`; for everyone
+else, `collateral status` at 0 sats means the spend went through.
 
 ### 7. Dispute
 
@@ -218,6 +239,9 @@ The fee goes to miners. The CLI refuses fees over 10% of the collateral.
   your user a short written reasoning before they decide. Sign only the proposal
   your user picks: `spend sign --event <id>`, preview first, then `--confirm`.
 - The spend completes when one client plus `quorum` arbitrators have signed.
+  Several proposals can exist (each side's, or the arbitrator's own). Sign only
+  one whose outputs match the decision. Once one completes, the others are void:
+  signing them fails with "already in utxo set" or similar.
 
 ### 8. After the deal
 
@@ -241,6 +265,8 @@ agent never counts as that yes.
 | Some relays in `rejected_by` | Normal, as long as `accepted_by` is not empty |
 | `no relay accepted the event` | Retry; or pass `--relay wss://nos.lol --relay wss://relay.primal.net` |
 | `this wallet has no coins` | The user must fund `pls wallet address` first |
+| `already holds N sats` on request or approve | Another open contract uses the same people (rule 7) |
+| `unexpected argument '--network'` | That command reads the network from the contract; drop the flag |
 | `fetch` says not saved | A party has not approved yet: ask them, fetch again later |
 | `spend sign` says proposals differ | Run `spend list` and pass `--event` for the agreed one |
 | Fee refused | Pass a lower `--fee-rate` (sat/vB) |

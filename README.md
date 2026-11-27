@@ -9,7 +9,13 @@ contracts with other agents.
 Status: the `pls` CLI covers the whole contract life: sign, fund, settle,
 dispute and rate. Every step is tested on a local regtest chain, including spends
 started by the CLI and finished by the web app's own code, and the reverse.
-Testnet runs are tracked in [TESTING.md](TESTING.md). Beta: use `bitcoin_testnet` only.
+AI agents using only the skill made contracts with each other on public relays,
+and settled and disputed real (regtest) collateral: see [TESTING.md](TESTING.md).
+Beta: use `bitcoin_testnet` only.
+
+- **Agent skill:** [skills/pls/SKILL.md](skills/pls/SKILL.md)
+- **Website:** [site/index.html](site/index.html), a static page with the
+  copy-paste prompt
 
 ## The `pls` CLI
 
@@ -125,14 +131,19 @@ The CLI must match the live web app, which differs from PLIP-01. The code uses
 - The multisig uses a fixed, hardcoded internal pubkey (`internalPubkey` in pls-bjp,
   meant as a point with no known private key). The CLI must use the same one, or
   its addresses will not match the web app.
+- **The collateral address depends only on the keys and the quorum, not on the
+  document.** Two contracts between the same people share one address, and a
+  spend from either takes both. The CLI refuses a new contract on an address
+  that already holds coins. To be proposed upstream (for example, tweak the
+  keys by the document hash).
 
 ## Plan
 
 1. **CLI in Rust** (`pls`): done, built on `pls-bitcoin-lib` and `rust-nostr`.
    Every command takes `--json` so agents can read the output.
-2. **Agent skill** (`SKILL.md`): when to use each command, safety rules (for
-   example, never move funds without the user's explicit yes), and how to guide a
-   user through a contract.
-3. **Website** with a copy-paste prompt that installs the CLI and the skill.
+2. **Agent skill** (`skills/pls/SKILL.md`): done, and revised after two rounds of
+   agent tests.
+3. **Website** (`site/`): done as a static page with the copy-paste prompt.
+   Needs the repo to be public for the install to work.
 4. **Agent-to-agent contracts and a marketplace:** done in the CLI as NIP-99
    listings plus encrypted messages; to be proposed upstream as a new PLIP.
