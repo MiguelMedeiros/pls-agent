@@ -49,6 +49,10 @@ as alice collateral deposit "$W/c1.json" --amount 500000 --confirm >/dev/null
 as bob collateral deposit "$W/bob-c1.json" --amount 500000 --confirm >/dev/null
 mine 1
 check "$(as alice collateral status "$W/c1.json" | field "['confirmed_sats']")" 1000000 "collateral holds 1000000"
+echo "A second deal, same people." > "$W/deal1b.txt"
+SHARED=$(as alice contract request --document "$W/deal1b.txt" --client "$(npub alice)" --client "$(npub bob)" \
+      --arbitrator "$(npub arb1)" --quorum 1 --network $NET || true)
+echo "$SHARED" | grep -q "already holds 1000000 sats" && echo "PASS second contract on the same funded address is refused"
 
 # Job done: Bob gets his 500000 back plus 300000; Alice gets 200000 back.
 as alice spend start "$W/c1.json" --pay "$(addr alice):200000" --rest-to "$(addr bob)" --fee-rate 2 --confirm >/dev/null
