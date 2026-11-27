@@ -20,15 +20,17 @@ pub const KIND_SPEND_REQUEST_STORED: u16 = 1972;
 /// Web of Trust rating (NIP-78 app data).
 pub const KIND_WOT_RATING: u16 = 30078;
 
-/// Relays the web app publishes to. Order kept from pls-bjp.
+/// Default relays: the web app's live ones first, so it sees what the CLI sends.
 pub const DEFAULT_RELAYS: [&str; 7] = [
-    "wss://nostr-pub.wellorder.net",
-    "wss://relay.nostr.band",
+    // Read by the web app (its other relays were offline in Nov 2026).
     "wss://relay.damus.io",
-    "wss://nostr.fmt.wiz.biz",
-    "wss://offchain.pub",
-    "wss://relay.current.fyi",
     "wss://nos.lol",
+    "wss://offchain.pub",
+    // Accept DMs, listings and PLS kinds from new keys.
+    "wss://relay.primal.net",
+    "wss://nostr.mom",
+    "wss://relay.nostr.net",
+    "wss://relay.snort.social",
 ];
 
 /// Where people open a contract request in the web app.
