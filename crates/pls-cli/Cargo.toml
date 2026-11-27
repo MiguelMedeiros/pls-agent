@@ -1,0 +1,22 @@
+[package]
+name = "pls-cli"
+description = "Command-line tool for Private Law Society contracts, made to be driven by AI agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pls"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bip39 = { version = "2.1", features = ["rand"] }
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+nostr-sdk.workspace = true
+pls-core = { path = "../pls-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

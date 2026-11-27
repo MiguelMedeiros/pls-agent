@@ -1,0 +1,15 @@
+{
+    "note": "Public test keys. Never use for real funds.",
+    "secrets": {
+        "alice": "234ab3aa6396a7bd78416136d91ed746736d57e61e37446806653fc0c9b09582",
+        "bob": "4bb795691c51f7ee49c9de3912fe4de2c606a93c50398616b626b2f5d5c07869",
+        "arb1": "bc96e51be822aab19ceb264fbc9f23b262994e01365d07af171f7b1034bb0a44",
+        "arb2": "ae4a9d6e5cea0ad98b50c7c70511feeda4ffa5d58672f78fa179da670a779cd4"
+    },
+    "pubkeys": {
+        "alice": "ec8d4af0b74a7105b2a2101962e11dccc18737e9354e5d7cfa63f43b628d7ce1",
+        "bob": "753a770aab9dadc3abf3a63786d5c1fe64a29d20d6215aeb8a034e076726fb02",
+        "arb1": "ec6e3396c9fa0e9fa11092968854d1b61acc823bbb0c069f6ecaa68c8f7e4f7b",
+        "arb2": "74ebf68044dac9ab28383b395d4762b373bbde9ed5a50d68a5cd001d59577389"
+    }
+}
