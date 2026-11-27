@@ -13,9 +13,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 bip39 = { version = "2.1", features = ["rand"] }
+bitcoin.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 nostr-sdk.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 pls-core = { path = "../pls-core" }
 serde.workspace = true
 serde_json.workspace = true

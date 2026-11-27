@@ -9,8 +9,14 @@ use serde::{Deserialize, Serialize};
 pub const KIND_CONTRACT_REQUEST: u16 = 1970;
 /// A party's signature, sent encrypted to every other party.
 pub const KIND_CONTRACT_APPROVAL: u16 = 1971;
-/// PSBTs to spend the collateral.
+/// PSBTs to spend the collateral, as the web app sends them.
+///
+/// 26980 is in the ephemeral range (20000-29999): relays pass it to whoever is
+/// listening and do not store it. A party who is offline never sees it.
 pub const KIND_SPEND_REQUEST: u16 = 26980;
+/// The same spend request in the regular range, so relays keep it.
+/// CLI-only for now; proposed upstream as a protocol change.
+pub const KIND_SPEND_REQUEST_STORED: u16 = 1972;
 /// Web of Trust rating (NIP-78 app data).
 pub const KIND_WOT_RATING: u16 = 30078;
 
@@ -172,4 +178,63 @@ pub fn open_approval(event: &Event, me: &Keys, file_hash: &str) -> Option<(Strin
         .file_hash
         .eq_ignore_ascii_case(file_hash)
         .then(|| (event.pubkey.to_hex(), approval.signature))
+}
+
+// ---- Spend requests (kind 26980) ----
+
+/// A spend request, twice: kind 26980 for the web app's live listeners and
+/// kind 1972 so relays store it. Clear-text content, `h` = SHA-256 of the
+/// contract file, signed by the person who signed the PSBTs.
+pub fn build_spend_request(me: &Keys, contract_file_tag: &str, payload: &crate::spend::SpendRequestPayload) -> Result<[Event; 2]> {
+    let content = serde_json::to_string(payload)?;
+    let make = |kind: u16| -> Result<Event> {
+        Ok(EventBuilder::new(Kind::Custom(kind), content.clone())
+            .tags([Tag::parse(["h", contract_file_tag])?])
+            .finalize(me)?)
+    };
+    Ok([make(KIND_SPEND_REQUEST)?, make(KIND_SPEND_REQUEST_STORED)?])
+}
+
+// ---- Web of Trust ratings (kind 30078) ----
+
+/// A rating, as pls-wot writes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Rating {
+    pub from: String,
+    pub to: String,
+    /// true = positive.
+    pub score: bool,
+    #[serde(rename = "businessAlreadyDone")]
+    pub business_already_done: bool,
+    pub description: String,
+}
+
+pub const WOT_LABEL: &str = "pls-wot-rating";
+
+pub fn wot_d_tag(rated_pubkey: &str) -> String {
+    format!("{WOT_LABEL}-{rated_pubkey}")
+}
+
+/// Builds a rating event. Replaceable: a new rating of the same person replaces the old one.
+pub fn build_rating(me: &Keys, to: &str, score: bool, business_already_done: bool, description: &str) -> Result<Event> {
+    if description.chars().count() >= 1000 {
+        bail!("rating text must be under 1000 characters");
+    }
+    let to = crate::keys::normalize_pubkey(to)?;
+    let rating = Rating {
+        from: me.public_key().to_hex(),
+        to: to.clone(),
+        score,
+        business_already_done,
+        description: description.to_string(),
+    };
+    Ok(EventBuilder::new(Kind::Custom(KIND_WOT_RATING), serde_json::to_string(&rating)?)
+        .tags([Tag::parse(["l", WOT_LABEL])?, Tag::parse(["d", &wot_d_tag(&to)])?])
+        .finalize(me)?)
+}
+
+/// Reads a rating event; `None` if malformed or if `from` is not the author.
+pub fn open_rating(event: &Event) -> Option<Rating> {
+    let r: Rating = serde_json::from_str(&event.content).ok()?;
+    (r.from == event.pubkey.to_hex()).then_some(r)
 }
