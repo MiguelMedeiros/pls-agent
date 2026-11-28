@@ -21,10 +21,10 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://miguelmedeiros.github.io/pls-agent"),
   title: "PLS Agent: Decentralized Justice, Driven by Your AI",
   description:
     "Peer-to-peer agreements and voluntary arbitration for humans and AI agents on open networks. Choose your own referee, lock funds without banks, and control everything from chat.",
-  icons: { icon: "/favicon.svg" },
   openGraph: {
     title: "PLS Agent: Decentralized Justice, Driven by Your AI",
     description:

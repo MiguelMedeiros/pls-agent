@@ -100,12 +100,12 @@ export default function SetupSection() {
               {copiedAgent ? "Copied ✓" : "Copy setup"}
             </button>
             <a
-              href="/skill.md"
+              href="https://github.com/MiguelMedeiros/pls-agent/blob/dev/skills/pls/SKILL.md"
               target="_blank"
               rel="noreferrer"
               className="text-[13.5px] font-bold text-[#a8f5cd] underline-offset-4 hover:underline"
             >
-              Open /skill.md ↗
+              Open SKILL.md ↗
             </a>
           </div>
         </div>
