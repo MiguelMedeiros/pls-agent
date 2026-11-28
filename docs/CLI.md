@@ -29,6 +29,7 @@ Every command accepts `--json` and prints a single structured JSON object (`{"ok
 | `pls wallet address` / `balance` / `send` | Personal Taproot wallet derived from your PLS key |
 | `pls collateral status c.json` / `deposit c.json --amount N` | Inspect or deposit contract collateral |
 | `pls spend start c.json --pay ADDR:SATS --rest-to ADDR` | Propose and sign a settlement or dispute payout |
+| `pls spend start` / `sign` `--max-fee-percent N` | Fee limit as a share of the collateral (default 10). A spend above it is refused, because money with no output goes to miners |
 | `pls spend list` / `sign` / `broadcast` | List proposals, co-sign, and broadcast completed PSBTs |
 | `pls wot rate` / `show` | Publish and inspect Web of Trust reputation ratings |
 | `pls msg send` / `inbox [--new --wait S]` | Encrypted NIP-04 DMs with byte-exact file attachments |

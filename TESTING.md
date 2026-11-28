@@ -6,7 +6,7 @@ What is tested, how, and what is not yet. Updated 2026-11-27.
 
 | Suite | Command | What it covers | Result |
 | --- | --- | --- | --- |
-| Unit and web compatibility | `cargo test` | Hash, tweak and address vectors pinned against the web app; contracts, Nostr events and the exported file made by the web app's own code read by the CLI; settle, 2-of-3 dispute, outsider and tampered spends, fee cap | 18 pass |
+| Unit and web compatibility | `cargo test` | Hash, tweak and address vectors pinned against the web app; contracts, Nostr events and the exported file made by the web app's own code read by the CLI; settle, 2-of-3 dispute, outsider and tampered spends, fee cap on large and small contracts | 21 pass |
 | Regtest end to end | `PLS_RELAYS=ws://... scripts/e2e-regtest.sh` | Five parties on a local chain (nigiri) and relay. Funding, contract signing, deposit previews, refusal of a second contract on a funded shared address, settle, settle by files only, 2-of-3 dispute, spends started by the CLI and finished by the web app's code and the reverse, WoT, messages with files, marketplace | 22 pass |
 
 ## Public relays and testnet (manual)
