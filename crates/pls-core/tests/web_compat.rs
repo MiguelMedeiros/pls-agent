@@ -261,6 +261,7 @@ mod spending {
             rest_to: Some(a),
             fee_rate: 2.0,
             lock_time: None,
+            max_fee_percent: spend::DEFAULT_MAX_FEE_PERCENT,
         }
     }
 
@@ -284,7 +285,13 @@ mod spending {
             "not final with one signature"
         );
 
-        let done = spend::continue_sign(&s.contract, &secret(&s.people[1]), &metas).unwrap();
+        let done = spend::continue_sign(
+            &s.contract,
+            &secret(&s.people[1]),
+            &metas,
+            spend::DEFAULT_MAX_FEE_PERCENT,
+        )
+        .unwrap();
         assert_eq!(done.len(), 1);
         assert!(spend::summarize(&s.contract, &done).unwrap().complete);
         let tx = spend::finalize(&s.contract, &done).unwrap();
@@ -306,10 +313,22 @@ mod spending {
         )
         .unwrap();
         assert_eq!(metas.len(), 4);
-        let after_a1 = spend::continue_sign(&s.contract, &secret(&s.people[2]), &metas).unwrap();
+        let after_a1 = spend::continue_sign(
+            &s.contract,
+            &secret(&s.people[2]),
+            &metas,
+            spend::DEFAULT_MAX_FEE_PERCENT,
+        )
+        .unwrap();
         assert_eq!(after_a1.len(), 2);
         assert!(!spend::summarize(&s.contract, &after_a1).unwrap().complete);
-        let after_a3 = spend::continue_sign(&s.contract, &secret(&s.people[4]), &after_a1).unwrap();
+        let after_a3 = spend::continue_sign(
+            &s.contract,
+            &secret(&s.people[4]),
+            &after_a1,
+            spend::DEFAULT_MAX_FEE_PERCENT,
+        )
+        .unwrap();
         assert!(spend::summarize(&s.contract, &after_a3).unwrap().complete);
         assert_eq!(
             spend::finalize(&s.contract, &after_a3).unwrap().input[0]
@@ -347,7 +366,13 @@ mod spending {
             &plan_to(&other.people[0]),
         )
         .unwrap();
-        assert!(spend::continue_sign(&s.contract, &secret(&s.people[1]), &foreign).is_err());
+        assert!(spend::continue_sign(
+            &s.contract,
+            &secret(&s.people[1]),
+            &foreign,
+            spend::DEFAULT_MAX_FEE_PERCENT
+        )
+        .is_err());
 
         // PSBTs that pay different outputs must be refused.
         let different = spend::start(
@@ -358,9 +383,14 @@ mod spending {
         )
         .unwrap();
         metas[1] = different[1].clone();
-        let err = spend::continue_sign(&s.contract, &secret(&s.people[1]), &metas)
-            .unwrap_err()
-            .to_string();
+        let err = spend::continue_sign(
+            &s.contract,
+            &secret(&s.people[1]),
+            &metas,
+            spend::DEFAULT_MAX_FEE_PERCENT,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("different outputs"), "{err}");
     }
 
@@ -373,10 +403,64 @@ mod spending {
             rest_to: None,
             fee_rate: 1.0,
             lock_time: None,
+            max_fee_percent: spend::DEFAULT_MAX_FEE_PERCENT,
         };
         let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan)
             .unwrap_err()
             .to_string();
         assert!(err.contains("goes to miners"), "{err}");
+    }
+
+    /// A contract of 75,000 sats that pays 50,000 and names no one for the rest.
+    fn small_forgotten_output(s: &mut Setup, max_fee_percent: f64) -> Plan {
+        s.utxos[0].value = 75_000;
+        let a = wallet::address(&secret(&s.people[0]), "bitcoin_regtest").unwrap();
+        Plan {
+            pay: vec![(a, 50_000)],
+            rest_to: None,
+            fee_rate: 1.0,
+            lock_time: None,
+            max_fee_percent,
+        }
+    }
+
+    #[test]
+    fn refuses_a_forgotten_output_on_a_small_contract() {
+        let mut s = setup(1, 1);
+        let plan = small_forgotten_output(&mut s, spend::DEFAULT_MAX_FEE_PERCENT);
+        let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("33.3% of the collateral"), "{err}");
+        assert!(err.contains("goes to miners"), "{err}");
+    }
+
+    #[test]
+    fn the_fee_limit_can_be_raised_and_the_signer_checks_it_too() {
+        let mut s = setup(1, 1);
+        let plan = small_forgotten_output(&mut s, 50.0);
+        let metas = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan).unwrap();
+        let err = spend::continue_sign(
+            &s.contract,
+            &secret(&s.people[1]),
+            &metas,
+            spend::DEFAULT_MAX_FEE_PERCENT,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("above the 10% limit"), "{err}");
+        assert!(spend::continue_sign(&s.contract, &secret(&s.people[1]), &metas, 50.0).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_fee_limit_out_of_range() {
+        let mut s = setup(1, 1);
+        for bad in [0.0, -1.0, 100.5, f64::NAN] {
+            let plan = small_forgotten_output(&mut s, bad);
+            let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("--max-fee-percent must be"), "{bad}: {err}");
+        }
     }
 }

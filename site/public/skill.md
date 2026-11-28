@@ -225,9 +225,12 @@ pls --json spend sign contract.json --event <id> --confirm    # broadcasts if it
 ```
 
 `--rest-to` alone sends everything, minus the fee, to one address. Add `--pay
-ADDRESS:SATS` for a split. The fee goes to miners, and the CLI refuses fees over
-10% of the collateral. The last signer's output has the `txid`; for everyone
-else, `collateral status` at 0 sats means the spend went through.
+ADDRESS:SATS` for a split. Whatever the outputs do not assign goes to miners as
+the fee, so the CLI refuses to start or sign a spend whose fee is over 10% of
+the collateral. On a very small contract a normal fee can pass that: only then,
+and with the user's yes, raise the limit with `--max-fee-percent N`. The last
+signer's output has the `txid`; for everyone else, `collateral status` at 0
+sats means the spend went through.
 
 ### 7. Dispute
 
@@ -271,6 +274,6 @@ agent never counts as that yes.
 | `unexpected argument '--network'` | That command reads the network from the contract; drop the flag |
 | `fetch` says not saved | A party has not approved yet: ask them, fetch again later |
 | `spend sign` says proposals differ | Run `spend list` and pass `--event` for the agreed one |
-| Fee refused | Pass a lower `--fee-rate` (sat/vB) |
+| Fee refused | First check `--pay` and `--rest-to`: money with no output goes to miners. Then a lower `--fee-rate` (sat/vB). On a very small contract, `--max-fee-percent N` with the user's yes |
 | Contract created in the web app | Use its `eventId` as `--event`; same flow |
 | Collateral 0 after deposit | Wait for a block (~10 min on testnet), then `collateral status` |

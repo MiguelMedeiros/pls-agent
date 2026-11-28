@@ -55,7 +55,12 @@ pub struct Plan {
     /// sat/vB, used only with `rest_to`.
     pub fee_rate: f64,
     pub lock_time: Option<LockTime>,
+    /// The spend is refused when the fee is a larger share of the collateral than this.
+    pub max_fee_percent: f64,
 }
+
+/// A fee above this share of the collateral usually means money left without an output.
+pub const DEFAULT_MAX_FEE_PERCENT: f64 = 10.0;
 
 /// What a set of PSBTs does, for the user to read before signing.
 #[derive(Debug, Clone, Serialize)]
@@ -246,17 +251,24 @@ pub fn start(
         sign_psbt(&mut psbt, secret)?;
         metas.push(to_meta(&psbt, &leaf.combination));
     }
-    check_fee(&summarize(contract, &metas)?)?;
+    check_fee(&summarize(contract, &metas)?, plan.max_fee_percent)?;
     Ok(metas)
 }
 
-/// Refuses absurd fees, which usually mean a mistake in the outputs.
-fn check_fee(s: &Summary) -> Result<()> {
-    if s.fee_sats > 100_000 && s.fee_sats * 10 > s.inputs_sats {
+/// Refuses a fee that takes more than `max_percent` of the collateral. Whatever the
+/// outputs do not assign goes to miners, so this catches a forgotten output on a
+/// contract of any size.
+fn check_fee(s: &Summary, max_percent: f64) -> Result<()> {
+    if !(max_percent > 0.0 && max_percent <= 100.0) {
+        bail!("--max-fee-percent must be above 0 and at most 100");
+    }
+    let percent = s.fee_sats as f64 * 100.0 / s.inputs_sats.max(1) as f64;
+    if percent > max_percent {
         bail!(
-            "fee would be {} sats ({}% of the collateral). Check --pay and --rest-to: money not assigned to an output goes to miners",
+            "fee would be {} sats ({:.1}% of the collateral), above the {}% limit. Check --pay and --rest-to: money not assigned to an output goes to miners. If the fee is right, raise --max-fee-percent",
             s.fee_sats,
-            s.fee_sats * 100 / s.inputs_sats.max(1)
+            percent,
+            max_percent
         );
     }
     Ok(())
@@ -414,6 +426,7 @@ pub fn continue_sign(
     contract: &UnsignedContract,
     secret: &[u8; 32],
     metas: &[PsbtMetadata],
+    max_fee_percent: f64,
 ) -> Result<Vec<PsbtMetadata>> {
     let (_, me) = xonly_of(secret)?;
     let parsed = validate(contract, metas)?;
@@ -428,7 +441,7 @@ pub fn continue_sign(
     if out.is_empty() {
         bail!("none of these PSBTs need your signature");
     }
-    check_fee(&summarize(contract, &out)?)?;
+    check_fee(&summarize(contract, &out)?, max_fee_percent)?;
     Ok(out)
 }
 

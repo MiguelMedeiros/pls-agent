@@ -87,6 +87,10 @@ pub enum SpendCmd {
         rest_to: Option<String>,
         #[arg(long)]
         fee_rate: Option<f64>,
+        /// Refuse when the fee is a larger share of the collateral than this (percent).
+        /// Raise it only for a very small contract, where a normal fee is a big share.
+        #[arg(long, default_value_t = spend::DEFAULT_MAX_FEE_PERCENT)]
+        max_fee_percent: f64,
         /// The transaction cannot be mined before this many days from now.
         #[arg(long)]
         locktime_days: Option<u32>,
@@ -113,6 +117,9 @@ pub enum SpendCmd {
         /// Also save the result here.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Refuse to sign when the fee is a larger share of the collateral than this (percent).
+        #[arg(long, default_value_t = spend::DEFAULT_MAX_FEE_PERCENT)]
+        max_fee_percent: f64,
         /// Do not publish on Nostr.
         #[arg(long)]
         no_publish: bool,
@@ -503,6 +510,7 @@ pub async fn spend(cmd: SpendCmd, relay_urls: &[String], esplora_url: Option<&st
             pay,
             rest_to,
             fee_rate,
+            max_fee_percent,
             locktime_days,
             out,
             no_publish,
@@ -551,6 +559,7 @@ pub async fn spend(cmd: SpendCmd, relay_urls: &[String], esplora_url: Option<&st
                     rest_to,
                     fee_rate: rate,
                     lock_time,
+                    max_fee_percent,
                 },
             )?;
             let summary = spend::summarize(&lc.contract.body, &metas)?;
@@ -619,6 +628,7 @@ pub async fn spend(cmd: SpendCmd, relay_urls: &[String], esplora_url: Option<&st
             event,
             file,
             out,
+            max_fee_percent,
             no_publish,
             confirm,
         } => {
@@ -634,7 +644,12 @@ pub async fn spend(cmd: SpendCmd, relay_urls: &[String], esplora_url: Option<&st
                         (p.event_id.to_hex(), p.metas.clone())
                     }
                 };
-                let signed = spend::continue_sign(&lc.contract.body, &id.secret_bytes(), &metas)?;
+                let signed = spend::continue_sign(
+                    &lc.contract.body,
+                    &id.secret_bytes(),
+                    &metas,
+                    max_fee_percent,
+                )?;
                 let after = spend::summarize(&lc.contract.body, &signed)?;
                 if !confirm {
                     return Ok((
