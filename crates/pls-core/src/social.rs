@@ -30,7 +30,10 @@ pub struct Message {
 
 impl Attachment {
     pub fn from_bytes(name: &str, bytes: &[u8]) -> Self {
-        Self { name: safe_name(name), data: base64::engine::general_purpose::STANDARD.encode(bytes) }
+        Self {
+            name: safe_name(name),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
     }
 
     pub fn bytes(&self) -> Result<Vec<u8>> {
@@ -46,7 +49,11 @@ pub fn safe_name(name: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
     let clean = clean.trim_start_matches('.').to_string();
-    if clean.is_empty() { "file".into() } else { clean }
+    if clean.is_empty() {
+        "file".into()
+    } else {
+        clean
+    }
 }
 
 pub fn build_message(me: &Keys, to: &PublicKey, msg: &Message) -> Result<Event> {
@@ -62,8 +69,13 @@ pub fn build_message(me: &Keys, to: &PublicKey, msg: &Message) -> Result<Event> 
 
 /// Decrypts a kind 4 message sent to `me`. Plain text from other clients is kept as text.
 pub fn open_message(me: &Keys, event: &Event) -> Result<Message> {
-    let text = nip04::decrypt(me.secret_key(), &event.pubkey, event.content.clone()).context("cannot decrypt")?;
-    Ok(serde_json::from_str::<Message>(&text).unwrap_or(Message { pls_msg: 0, text, files: vec![] }))
+    let text = nip04::decrypt(me.secret_key(), &event.pubkey, event.content.clone())
+        .context("cannot decrypt")?;
+    Ok(serde_json::from_str::<Message>(&text).unwrap_or(Message {
+        pls_msg: 0,
+        text,
+        files: vec![],
+    }))
 }
 
 // ---------- marketplace (NIP-99 classified listings, kind 30402) ----------
@@ -122,21 +134,40 @@ pub fn build_listing(me: &Keys, l: &Listing, created_at_secs: u64) -> Result<Eve
     if let Some(p) = l.price_sats {
         tags.push(Tag::parse(["price", &p.to_string(), "SAT"])?);
     }
-    Ok(EventBuilder::new(Kind::Custom(KIND_LISTING), l.description.clone()).tags(tags).finalize(me)?)
+    Ok(
+        EventBuilder::new(Kind::Custom(KIND_LISTING), l.description.clone())
+            .tags(tags)
+            .finalize(me)?,
+    )
 }
 
 /// Reads a listing event; `None` if it is not a PLS listing.
 pub fn open_listing(event: &Event) -> Option<Listing> {
     let get = |name: &str| {
-        event.tags.iter().map(|t| t.as_slice()).find(|t| t.len() >= 2 && t[0] == name).map(|t| t[1].clone())
+        event
+            .tags
+            .iter()
+            .map(|t| t.as_slice())
+            .find(|t| t.len() >= 2 && t[0] == name)
+            .map(|t| t[1].clone())
     };
-    let topics: Vec<String> = event.tags.iter().map(|t| t.as_slice()).filter(|t| t.len() >= 2 && t[0] == "t").map(|t| t[1].clone()).collect();
+    let topics: Vec<String> = event
+        .tags
+        .iter()
+        .map(|t| t.as_slice())
+        .filter(|t| t.len() >= 2 && t[0] == "t")
+        .map(|t| t[1].clone())
+        .collect();
     if !topics.iter().any(|t| t == MARKET_TAG) {
         return None;
     }
-    let kind = [ListingType::Offer, ListingType::Request, ListingType::Arbitrator]
-        .into_iter()
-        .find(|k| topics.iter().any(|t| t == k.tag()))?;
+    let kind = [
+        ListingType::Offer,
+        ListingType::Request,
+        ListingType::Arbitrator,
+    ]
+    .into_iter()
+    .find(|k| topics.iter().any(|t| t == k.tag()))?;
     let price_sats = event
         .tags
         .iter()
@@ -162,7 +193,11 @@ mod tests {
     fn message_with_file_roundtrip() {
         let (a, b) = (Keys::generate(), Keys::generate());
         let doc = b"exact bytes \x00\xff\n".to_vec();
-        let msg = Message { pls_msg: 1, text: "here is the deal".into(), files: vec![Attachment::from_bytes("../../deal.txt", &doc)] };
+        let msg = Message {
+            pls_msg: 1,
+            text: "here is the deal".into(),
+            files: vec![Attachment::from_bytes("../../deal.txt", &doc)],
+        };
         let ev = build_message(&a, &b.public_key(), &msg).unwrap();
         let got = open_message(&b, &ev).unwrap();
         assert_eq!(got.files[0].name, "deal.txt", "path parts are dropped");
@@ -174,11 +209,19 @@ mod tests {
     fn listing_roundtrip() {
         let me = Keys::generate();
         let l = Listing {
-            id: "logo-1".into(), kind: ListingType::Offer, title: "Logo design".into(), summary: "A logo in 3 days".into(),
-            description: "Vector files included.".into(), price_sats: Some(50_000), status: "active".into(),
+            id: "logo-1".into(),
+            kind: ListingType::Offer,
+            title: "Logo design".into(),
+            summary: "A logo in 3 days".into(),
+            description: "Vector files included.".into(),
+            price_sats: Some(50_000),
+            status: "active".into(),
         };
         let got = open_listing(&build_listing(&me, &l, 1_764_000_000).unwrap()).unwrap();
-        assert_eq!((got.kind, got.price_sats, got.title.as_str()), (ListingType::Offer, Some(50_000), "Logo design"));
+        assert_eq!(
+            (got.kind, got.price_sats, got.title.as_str()),
+            (ListingType::Offer, Some(50_000), "Logo design")
+        );
     }
 
     #[test]

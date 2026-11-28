@@ -38,7 +38,10 @@ fn multisig_address_matches_web_app() {
 #[test]
 fn tweak_matches_web_app() {
     let fh = encode_hex(&hash_bytes(DOC));
-    assert_eq!(fh, "2af0626b060567c52ecbaa98afd0c45d70c320b21409d520c7e3690242a8432e");
+    assert_eq!(
+        fh,
+        "2af0626b060567c52ecbaa98afd0c45d70c320b21409d520c7e3690242a8432e"
+    );
     let expected = [
         "0360b378310df6fdfc59e43c3c8777b1f18a9cbd5daf3a3e1c60f8a21747ada8ee",
         "025b624fa4c82c93ae650353c25e45e9c1292ceca5c511f2b5ce6a985d150b1f36",
@@ -67,7 +70,10 @@ fn request_sign_approve_roundtrip() {
     .unwrap();
 
     let request = build_request(&contract).unwrap();
-    let mut file = Contract { body: contract.clone(), signatures: Default::default() };
+    let mut file = Contract {
+        body: contract.clone(),
+        signatures: Default::default(),
+    };
 
     for me in &people {
         let opened = open_request(&request, me, &fh).unwrap();
@@ -79,7 +85,10 @@ fn request_sign_approve_roundtrip() {
         // Each approval is readable by its recipient and carries the signature.
         for (party, event) in build_approvals(me, &request.id.to_hex(), &opened, &sig).unwrap() {
             let receiver = &people[hex.iter().position(|h| *h == party).unwrap()];
-            assert_eq!(open_approval(&event, receiver, &fh), Some((who.clone(), sig.clone())));
+            assert_eq!(
+                open_approval(&event, receiver, &fh),
+                Some((who.clone(), sig.clone()))
+            );
         }
         file.signatures.insert(who, sig);
     }
@@ -128,7 +137,11 @@ mod from_web {
     use serde_json::Value;
 
     fn fixture(name: &str) -> String {
-        std::fs::read_to_string(format!("{}/tests/fixtures/web/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/web/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
     }
 
     fn json(name: &str) -> Value {
@@ -148,8 +161,14 @@ mod from_web {
 
         for who in ["alice", "bob", "arb1", "arb2"] {
             let c = open_request(&request, &keys(who), fh).unwrap();
-            assert_eq!(c, web_contract.body, "{who} rebuilds the web app's contract");
-            assert_eq!(encode_hex(&c.digest().unwrap()), expected["digest"].as_str().unwrap());
+            assert_eq!(
+                c, web_contract.body,
+                "{who} rebuilds the web app's contract"
+            );
+            assert_eq!(
+                encode_hex(&c.digest().unwrap()),
+                expected["digest"].as_str().unwrap()
+            );
         }
     }
 
@@ -158,18 +177,25 @@ mod from_web {
         let approval: Event = serde_json::from_str(&fixture("approval_bob_to_alice.json")).unwrap();
         let expected = json("expected.json");
         let fh = expected["fileHash"].as_str().unwrap();
-        let (signer, sig) = open_approval(&approval, &keys("alice"), fh).expect("alice can read it");
+        let (signer, sig) =
+            open_approval(&approval, &keys("alice"), fh).expect("alice can read it");
         assert_eq!(signer, keys("bob").public_key().to_hex());
 
-        let digest: [u8; 32] = pls_core::keys::decode_hex32(expected["digest"].as_str().unwrap()).unwrap();
+        let digest: [u8; 32] =
+            pls_core::keys::decode_hex32(expected["digest"].as_str().unwrap()).unwrap();
         assert!(verify_digest(&signer, &digest, &sig));
-        assert!(open_approval(&approval, &keys("arb1"), fh).is_none(), "only the recipient can read it");
+        assert!(
+            open_approval(&approval, &keys("arb1"), fh).is_none(),
+            "only the recipient can read it"
+        );
     }
 
     #[test]
     fn verifies_a_contract_signed_by_the_web_app() {
         let c = Contract::from_json(&fixture("contract.json")).unwrap();
-        let v = c.verify(Some(json("expected.json")["fileHash"].as_str().unwrap())).unwrap();
+        let v = c
+            .verify(Some(json("expected.json")["fileHash"].as_str().unwrap()))
+            .unwrap();
         assert!(v.valid && v.complete, "{:?}", v.problems);
         assert_eq!(v.signed.len(), 4);
     }
@@ -178,7 +204,11 @@ mod from_web {
     fn writes_the_same_file_as_the_web_export() {
         let web = fixture("contract_export.json");
         let c = Contract::from_json(&web).unwrap();
-        assert_eq!(c.to_file_string().unwrap(), web, "spend requests are found by this file's hash");
+        assert_eq!(
+            c.to_file_string().unwrap(),
+            web,
+            "spend requests are found by this file's hash"
+        );
     }
 }
 
@@ -208,8 +238,16 @@ mod spending {
             network: "bitcoin_regtest".into(),
         })
         .unwrap();
-        let utxos = vec![Utxo { txid: "11".repeat(32), vout: 0, value: 1_000_000 }];
-        Setup { people, contract, utxos }
+        let utxos = vec![Utxo {
+            txid: "11".repeat(32),
+            vout: 0,
+            value: 1_000_000,
+        }];
+        Setup {
+            people,
+            contract,
+            utxos,
+        }
     }
 
     fn secret(k: &Keys) -> [u8; 32] {
@@ -218,52 +256,111 @@ mod spending {
 
     fn plan_to(k: &Keys) -> Plan {
         let a = wallet::address(&secret(k), "bitcoin_regtest").unwrap();
-        Plan { pay: vec![], rest_to: Some(a), fee_rate: 2.0, lock_time: None }
+        Plan {
+            pay: vec![],
+            rest_to: Some(a),
+            fee_rate: 2.0,
+            lock_time: None,
+        }
     }
 
     #[test]
     fn settle_needs_both_clients() {
         let s = setup(1, 1);
-        let metas = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan_to(&s.people[1])).unwrap();
-        assert_eq!(metas.len(), 2, "client 0 is in: both clients, client 0 + arbitrator");
-        assert!(spend::finalize(&s.contract, &metas).is_err(), "not final with one signature");
+        let metas = spend::start(
+            &s.contract,
+            &secret(&s.people[0]),
+            &s.utxos,
+            &plan_to(&s.people[1]),
+        )
+        .unwrap();
+        assert_eq!(
+            metas.len(),
+            2,
+            "client 0 is in: both clients, client 0 + arbitrator"
+        );
+        assert!(
+            spend::finalize(&s.contract, &metas).is_err(),
+            "not final with one signature"
+        );
 
         let done = spend::continue_sign(&s.contract, &secret(&s.people[1]), &metas).unwrap();
         assert_eq!(done.len(), 1);
         assert!(spend::summarize(&s.contract, &done).unwrap().complete);
         let tx = spend::finalize(&s.contract, &done).unwrap();
-        assert_eq!(tx.input[0].witness.len(), 4, "two signatures, script, control block");
+        assert_eq!(
+            tx.input[0].witness.len(),
+            4,
+            "two signatures, script, control block"
+        );
     }
 
     #[test]
     fn dispute_two_of_three_arbitrators() {
         let s = setup(3, 2);
-        let metas = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan_to(&s.people[0])).unwrap();
+        let metas = spend::start(
+            &s.contract,
+            &secret(&s.people[0]),
+            &s.utxos,
+            &plan_to(&s.people[0]),
+        )
+        .unwrap();
         assert_eq!(metas.len(), 4);
         let after_a1 = spend::continue_sign(&s.contract, &secret(&s.people[2]), &metas).unwrap();
         assert_eq!(after_a1.len(), 2);
         assert!(!spend::summarize(&s.contract, &after_a1).unwrap().complete);
         let after_a3 = spend::continue_sign(&s.contract, &secret(&s.people[4]), &after_a1).unwrap();
         assert!(spend::summarize(&s.contract, &after_a3).unwrap().complete);
-        assert_eq!(spend::finalize(&s.contract, &after_a3).unwrap().input[0].witness.len(), 5);
+        assert_eq!(
+            spend::finalize(&s.contract, &after_a3).unwrap().input[0]
+                .witness
+                .len(),
+            5
+        );
     }
 
     #[test]
     fn refuses_outsiders_and_tampering() {
         let s = setup(1, 1);
         let outsider = Keys::generate();
-        assert!(spend::start(&s.contract, &secret(&outsider), &s.utxos, &plan_to(&outsider)).is_err());
+        assert!(spend::start(
+            &s.contract,
+            &secret(&outsider),
+            &s.utxos,
+            &plan_to(&outsider)
+        )
+        .is_err());
 
-        let mut metas = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan_to(&s.people[0])).unwrap();
+        let mut metas = spend::start(
+            &s.contract,
+            &secret(&s.people[0]),
+            &s.utxos,
+            &plan_to(&s.people[0]),
+        )
+        .unwrap();
         // A proposal from a different contract (other keys) must be refused.
         let other = setup(1, 1);
-        let foreign = spend::start(&other.contract, &secret(&other.people[0]), &other.utxos, &plan_to(&other.people[0])).unwrap();
+        let foreign = spend::start(
+            &other.contract,
+            &secret(&other.people[0]),
+            &other.utxos,
+            &plan_to(&other.people[0]),
+        )
+        .unwrap();
         assert!(spend::continue_sign(&s.contract, &secret(&s.people[1]), &foreign).is_err());
 
         // PSBTs that pay different outputs must be refused.
-        let different = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan_to(&s.people[1])).unwrap();
+        let different = spend::start(
+            &s.contract,
+            &secret(&s.people[0]),
+            &s.utxos,
+            &plan_to(&s.people[1]),
+        )
+        .unwrap();
         metas[1] = different[1].clone();
-        let err = spend::continue_sign(&s.contract, &secret(&s.people[1]), &metas).unwrap_err().to_string();
+        let err = spend::continue_sign(&s.contract, &secret(&s.people[1]), &metas)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("different outputs"), "{err}");
     }
 
@@ -271,8 +368,15 @@ mod spending {
     fn refuses_a_huge_fee() {
         let s = setup(1, 1);
         let a = wallet::address(&secret(&s.people[0]), "bitcoin_regtest").unwrap();
-        let plan = Plan { pay: vec![(a, 100_000)], rest_to: None, fee_rate: 1.0, lock_time: None };
-        let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan).unwrap_err().to_string();
+        let plan = Plan {
+            pay: vec![(a, 100_000)],
+            rest_to: None,
+            fee_rate: 1.0,
+            lock_time: None,
+        };
+        let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &plan)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("goes to miners"), "{err}");
     }
 }

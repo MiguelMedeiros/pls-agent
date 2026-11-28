@@ -25,14 +25,23 @@ use pls_core::{hash, multisig};
 use serde_json::{json, Value};
 
 #[derive(Parser)]
-#[command(name = "pls", version, about = "Private Law Society contracts: Bitcoin collateral, chosen arbitrators, Nostr coordination")]
+#[command(
+    name = "pls",
+    version,
+    about = "Private Law Society contracts: Bitcoin collateral, chosen arbitrators, Nostr coordination"
+)]
 struct Cli {
     /// Print one JSON object on stdout (for scripts and AI agents).
     #[arg(long, global = true)]
     json: bool,
 
     /// Nostr relay to use; repeat for more. Defaults to the web app's relays.
-    #[arg(long = "relay", global = true, env = "PLS_RELAYS", value_delimiter = ',')]
+    #[arg(
+        long = "relay",
+        global = true,
+        env = "PLS_RELAYS",
+        value_delimiter = ','
+    )]
     relays: Vec<String>,
 
     /// Esplora API URL. Defaults to mempool.space for the contract's network.
@@ -193,7 +202,10 @@ struct Output {
 }
 
 fn out(data: Value, text: impl Into<String>) -> Result<Output> {
-    Ok(Output { data, text: text.into() })
+    Ok(Output {
+        data,
+        text: text.into(),
+    })
 }
 
 #[tokio::main]
@@ -231,12 +243,24 @@ async fn run(cli: Cli) -> Result<Output> {
             out(json!({ "file": file, "fileHash": h }), h)
         }
         Command::Contract(cmd) => contract(cmd, &cli.relays, cli.esplora.as_deref()).await,
-        Command::Wallet(cmd) => money::wallet(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
-        Command::Collateral(cmd) => money::collateral(cmd, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
-        Command::Spend(cmd) => money::spend(cmd, &cli.relays, cli.esplora.as_deref()).await.map(|(d, t)| Output { data: d, text: t }),
-        Command::Wot(cmd) => money::wot(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
-        Command::Msg(cmd) => social::msg(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
-        Command::Market(cmd) => social::market(cmd, &cli.relays).await.map(|(d, t)| Output { data: d, text: t }),
+        Command::Wallet(cmd) => money::wallet(cmd, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Collateral(cmd) => money::collateral(cmd, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Spend(cmd) => money::spend(cmd, &cli.relays, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Wot(cmd) => money::wot(cmd, &cli.relays)
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Msg(cmd) => social::msg(cmd, &cli.relays)
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Market(cmd) => social::market(cmd, &cli.relays)
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
     }
 }
 
@@ -249,7 +273,11 @@ fn keys(cmd: KeysCmd) -> Result<Output> {
             out(
                 json!({ "pubkey": pk, "npub": to_npub(&pk)?, "saved_to": path,
                         "next": "Ask the user to run `pls keys backup --reveal` in their own terminal and write the words down." }),
-                format!("New key saved to {}\nnpub: {}\nBack it up now: pls keys backup --reveal", path.display(), to_npub(&pk)?),
+                format!(
+                    "New key saved to {}\nnpub: {}\nBack it up now: pls keys backup --reveal",
+                    path.display(),
+                    to_npub(&pk)?
+                ),
             )
         }
         KeysCmd::Import { force } => {
@@ -260,7 +288,11 @@ fn keys(cmd: KeysCmd) -> Result<Output> {
             let pk = id.pubkey_hex();
             out(
                 json!({ "pubkey": pk, "npub": to_npub(&pk)?, "saved_to": path }),
-                format!("Key imported to {}\nnpub: {}", path.display(), to_npub(&pk)?),
+                format!(
+                    "Key imported to {}\nnpub: {}",
+                    path.display(),
+                    to_npub(&pk)?
+                ),
             )
         }
         KeysCmd::Show => {
@@ -292,11 +324,21 @@ fn keys(cmd: KeysCmd) -> Result<Output> {
 /// address (the document is not part of it). If that address already holds
 /// coins, another contract is still open there, and a spend from either would
 /// take both. Refuses unless `allow`; returns a warning when it cannot check.
-async fn guard_shared_address(network: &str, address: &str, esplora: Option<&str>, allow: bool) -> Result<Option<String>> {
+async fn guard_shared_address(
+    network: &str,
+    address: &str,
+    esplora: Option<&str>,
+    allow: bool,
+) -> Result<Option<String>> {
     if allow {
         return Ok(None);
     }
-    let checked = async { esplora::Esplora::new(network, esplora)?.balance(address).await }.await;
+    let checked = async {
+        esplora::Esplora::new(network, esplora)?
+            .balance(address)
+            .await
+    }
+    .await;
     match checked {
         Ok(b) if b.confirmed + b.unconfirmed > 0 => anyhow::bail!(
             "the collateral address {address} already holds {} sats, probably from another open contract with the same \
@@ -309,11 +351,18 @@ async fn guard_shared_address(network: &str, address: &str, esplora: Option<&str
     }
 }
 
-async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>) -> Result<Output> {
+async fn contract(
+    cmd: ContractCmd,
+    relays: &[String],
+    esplora_url: Option<&str>,
+) -> Result<Output> {
     match cmd {
         ContractCmd::New { terms, out: path } => {
             let c = terms_to_contract(&terms)?;
-            let file = Contract { body: c, signatures: Default::default() };
+            let file = Contract {
+                body: c,
+                signatures: Default::default(),
+            };
             let text = file.to_file_string()?;
             if let Some(p) = &path {
                 fs::write(p, &text)?;
@@ -339,7 +388,11 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
             let v = c.verify(None)?;
             out(
                 json!({ "signer": me, "signature": sig, "saved_to": dest, "missing": v.missing, "complete": v.complete }),
-                format!("Signed as {}. Still missing: {}", to_npub(&me)?, v.missing.len()),
+                format!(
+                    "Signed as {}. Still missing: {}",
+                    to_npub(&me)?,
+                    v.missing.len()
+                ),
             )
         }
         ContractCmd::Verify { file, document } => {
@@ -348,19 +401,38 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
             let v = c.verify(doc_hash.as_deref())?;
             let text = format!(
                 "valid: {}\ncomplete: {}\nsigned: {}/{}\nproblems: {}",
-                v.valid, v.complete, v.signed.len(), v.signed.len() + v.missing.len() + v.invalid.len(),
-                if v.problems.is_empty() { "none".into() } else { v.problems.join("; ") }
+                v.valid,
+                v.complete,
+                v.signed.len(),
+                v.signed.len() + v.missing.len() + v.invalid.len(),
+                if v.problems.is_empty() {
+                    "none".into()
+                } else {
+                    v.problems.join("; ")
+                }
             );
             out(serde_json::to_value(&v)?, text)
         }
         ContractCmd::Address { terms } => {
             let c = terms_to_contract(&terms)?;
             let a = c.collateral.multisig_address;
-            out(json!({ "multisigAddress": a, "network": c.collateral.network }), a)
+            out(
+                json!({ "multisigAddress": a, "network": c.collateral.network }),
+                a,
+            )
         }
-        ContractCmd::Request { terms, shared_address } => {
+        ContractCmd::Request {
+            terms,
+            shared_address,
+        } => {
             let c = terms_to_contract(&terms)?;
-            let warning = guard_shared_address(&c.collateral.network, &c.collateral.multisig_address, esplora_url, shared_address).await?;
+            let warning = guard_shared_address(
+                &c.collateral.network,
+                &c.collateral.multisig_address,
+                esplora_url,
+                shared_address,
+            )
+            .await?;
             let relays = relay::Relays::connect(relays).await?;
             let res = flow::request(&relays, &c).await;
             relays.close().await;
@@ -373,7 +445,13 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
                 format!("Request published.\nEvent id: {}\nWeb link: {}\nSend each party this id and the exact document file.", id.to_hex(), link),
             )
         }
-        ContractCmd::Fetch { event, document, out: path, incomplete, wait } => {
+        ContractCmd::Fetch {
+            event,
+            document,
+            out: path,
+            incomplete,
+            wait,
+        } => {
             let id = identity::load()?;
             let event_id = parse_event_id(&event)?;
             let h = file_hash(&document)?;
@@ -382,7 +460,10 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
             let res = async {
                 loop {
                     let f = flow::fetch(&relays, &id, &event_id, &h).await?;
-                    let file = Contract { body: f.contract.clone(), signatures: f.signatures.clone() };
+                    let file = Contract {
+                        body: f.contract.clone(),
+                        signatures: f.signatures.clone(),
+                    };
                     let v = file.verify(Some(&h))?;
                     if v.complete || std::time::Instant::now() >= deadline {
                         return anyhow::Ok((f, file, v));
@@ -399,7 +480,10 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
                     Some(p)
                 }
                 Some(_) => {
-                    eprintln!("not saved: still waiting for {} signature(s); run fetch again later", v.missing.len());
+                    eprintln!(
+                        "not saved: still waiting for {} signature(s); run fetch again later",
+                        v.missing.len()
+                    );
                     None
                 }
                 None => None,
@@ -420,7 +504,11 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
                 ),
             )
         }
-        ContractCmd::Approve { event, document, shared_address } => {
+        ContractCmd::Approve {
+            event,
+            document,
+            shared_address,
+        } => {
             let id = identity::load()?;
             let event_id = parse_event_id(&event)?;
             let h = file_hash(&document)?;
@@ -428,7 +516,13 @@ async fn contract(cmd: ContractCmd, relays: &[String], esplora_url: Option<&str>
             let res = async {
                 let f = flow::fetch(&relays, &id, &event_id, &h).await?;
                 let col = &f.contract.collateral;
-                let warning = guard_shared_address(&col.network, &col.multisig_address, esplora_url, shared_address).await?;
+                let warning = guard_shared_address(
+                    &col.network,
+                    &col.multisig_address,
+                    esplora_url,
+                    shared_address,
+                )
+                .await?;
                 let mut sent = flow::approve(&relays, &id, &event_id, &f.contract).await?;
                 sent["warning"] = json!(warning);
                 anyhow::Ok(sent)

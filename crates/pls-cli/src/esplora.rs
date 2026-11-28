@@ -16,7 +16,9 @@ pub fn default_url(network: &str) -> Result<&'static str> {
     Ok(match network {
         "bitcoin" => "https://mempool.space/api",
         "bitcoin_testnet" => "https://mempool.space/testnet/api",
-        "bitcoin_regtest" => bail!("regtest needs --esplora (for example http://localhost:3000 with nigiri)"),
+        "bitcoin_regtest" => {
+            bail!("regtest needs --esplora (for example http://localhost:3000 with nigiri)")
+        }
         other => bail!("no explorer for network {other}"),
     })
 }
@@ -63,21 +65,33 @@ impl Esplora {
             .error_for_status()?
             .json()
             .await?;
-        let mut b = Balance { utxos: vec![], confirmed: 0, unconfirmed: 0 };
+        let mut b = Balance {
+            utxos: vec![],
+            confirmed: 0,
+            unconfirmed: 0,
+        };
         for u in raw {
             if u.status.confirmed {
                 b.confirmed += u.value;
             } else {
                 b.unconfirmed += u.value;
             }
-            b.utxos.push(Utxo { txid: u.txid, vout: u.vout, value: u.value });
+            b.utxos.push(Utxo {
+                txid: u.txid,
+                vout: u.vout,
+                value: u.value,
+            });
         }
         Ok(b)
     }
 
     /// sat/vB for confirmation in about `blocks` blocks; 1.0 when unknown (regtest).
     pub async fn fee_rate(&self, blocks: u32) -> Result<f64> {
-        let res = self.http.get(format!("{}/fee-estimates", self.base)).send().await;
+        let res = self
+            .http
+            .get(format!("{}/fee-estimates", self.base))
+            .send()
+            .await;
         let Ok(res) = res else { return Ok(1.0) };
         let map: std::collections::HashMap<String, f64> = res.json().await.unwrap_or_default();
         let rate = map

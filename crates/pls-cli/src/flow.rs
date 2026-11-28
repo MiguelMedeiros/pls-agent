@@ -36,14 +36,24 @@ pub struct Fetched {
 }
 
 /// Finds and decrypts a request, then collects approvals (the "join" page).
-pub async fn fetch(relays: &Relays, me: &Identity, event_id: &EventId, file_hash: &str) -> Result<Fetched> {
+pub async fn fetch(
+    relays: &Relays,
+    me: &Identity,
+    event_id: &EventId,
+    file_hash: &str,
+) -> Result<Fetched> {
     let tweaked = tweak_contract_pubkey(file_hash, &me.pubkey_hex())?;
 
     let filter = Filter::new()
         .kind(Kind::Custom(KIND_CONTRACT_REQUEST))
         .id(*event_id)
         .custom_tag(tag('h'), tweaked.clone());
-    let Some(request) = relays.fetch(filter, FETCH_TIMEOUT).await?.into_iter().next() else {
+    let Some(request) = relays
+        .fetch(filter, FETCH_TIMEOUT)
+        .await?
+        .into_iter()
+        .next()
+    else {
         bail!(
             "contract request not found. Check the event id and the document file (it must be byte-identical), \
              that your key is a party, and the relays (--relay)"
@@ -76,17 +86,30 @@ pub async fn fetch(relays: &Relays, me: &Identity, event_id: &EventId, file_hash
         }
     }
 
-    Ok(Fetched { contract, signatures, bad_signatures })
+    Ok(Fetched {
+        contract,
+        signatures,
+        bad_signatures,
+    })
 }
 
 /// Signs and sends the signature to every party (the "approve" button).
-pub async fn approve(relays: &Relays, me: &Identity, event_id: &EventId, contract: &UnsignedContract) -> Result<Value> {
+pub async fn approve(
+    relays: &Relays,
+    me: &Identity,
+    event_id: &EventId,
+    contract: &UnsignedContract,
+) -> Result<Value> {
     let (_, signature) = contract.sign(&me.secret_bytes())?;
     let mut results = Vec::new();
     let mut undelivered = Vec::new();
-    for (party, event) in protocol::build_approvals(&me.keys, &event_id.to_hex(), contract, &signature)? {
+    for (party, event) in
+        protocol::build_approvals(&me.keys, &event_id.to_hex(), contract, &signature)?
+    {
         match relays.publish(&event).await {
-            Ok(v) => results.push(json!({ "to": party, "event_id": event.id.to_hex(), "result": v })),
+            Ok(v) => {
+                results.push(json!({ "to": party, "event_id": event.id.to_hex(), "result": v }))
+            }
             Err(e) => undelivered.push(format!("{party}: {e}")),
         }
     }

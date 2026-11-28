@@ -94,7 +94,10 @@ pub fn build_request(contract: &UnsignedContract) -> Result<Event> {
     let parties = contract.signers();
     let mut tags = Vec::new();
     for party in &parties {
-        tags.push(Tag::parse(["h", &tweak_contract_pubkey(&doc.file_hash, party)?])?);
+        tags.push(Tag::parse([
+            "h",
+            &tweak_contract_pubkey(&doc.file_hash, party)?,
+        ])?);
     }
     for party in &parties {
         let secret = nip04::encrypt(
@@ -109,9 +112,11 @@ pub fn build_request(contract: &UnsignedContract) -> Result<Event> {
         ])?);
     }
 
-    Ok(EventBuilder::new(Kind::Custom(KIND_CONTRACT_REQUEST), content)
-        .tags(tags)
-        .finalize(&one_time)?)
+    Ok(
+        EventBuilder::new(Kind::Custom(KIND_CONTRACT_REQUEST), content)
+            .tags(tags)
+            .finalize(&one_time)?,
+    )
 }
 
 /// Decrypts a kind 1970 request with the party's own key and rebuilds the
@@ -134,7 +139,10 @@ pub fn open_request(event: &Event, me: &Keys, file_hash: &str) -> Result<Unsigne
     )?)?;
 
     if !payload.file_hash.eq_ignore_ascii_case(file_hash) {
-        bail!("the request is for a different document (hash {})", payload.file_hash);
+        bail!(
+            "the request is for a different document (hash {})",
+            payload.file_hash
+        );
     }
 
     UnsignedContract::new(NewContract {
@@ -163,7 +171,10 @@ pub fn build_approvals(
         let content = nip04::encrypt(me.secret_key(), &pubkey(party)?, payload.clone())?;
         let event = EventBuilder::new(Kind::Custom(KIND_CONTRACT_APPROVAL), content)
             .tags([
-                Tag::parse(["h", &tweak_contract_pubkey(&contract.document.file_hash, party)?])?,
+                Tag::parse([
+                    "h",
+                    &tweak_contract_pubkey(&contract.document.file_hash, party)?,
+                ])?,
                 Tag::parse(["d", request_id])?,
             ])
             .finalize(me)?;
@@ -187,7 +198,11 @@ pub fn open_approval(event: &Event, me: &Keys, file_hash: &str) -> Option<(Strin
 /// A spend request, twice: kind 26980 for the web app's live listeners and
 /// kind 1972 so relays store it. Clear-text content, `h` = SHA-256 of the
 /// contract file, signed by the person who signed the PSBTs.
-pub fn build_spend_request(me: &Keys, contract_file_tag: &str, payload: &crate::spend::SpendRequestPayload) -> Result<[Event; 2]> {
+pub fn build_spend_request(
+    me: &Keys,
+    contract_file_tag: &str,
+    payload: &crate::spend::SpendRequestPayload,
+) -> Result<[Event; 2]> {
     let content = serde_json::to_string(payload)?;
     let make = |kind: u16| -> Result<Event> {
         Ok(EventBuilder::new(Kind::Custom(kind), content.clone())
@@ -218,7 +233,13 @@ pub fn wot_d_tag(rated_pubkey: &str) -> String {
 }
 
 /// Builds a rating event. Replaceable: a new rating of the same person replaces the old one.
-pub fn build_rating(me: &Keys, to: &str, score: bool, business_already_done: bool, description: &str) -> Result<Event> {
+pub fn build_rating(
+    me: &Keys,
+    to: &str,
+    score: bool,
+    business_already_done: bool,
+    description: &str,
+) -> Result<Event> {
     if description.chars().count() >= 1000 {
         bail!("rating text must be under 1000 characters");
     }
@@ -230,9 +251,15 @@ pub fn build_rating(me: &Keys, to: &str, score: bool, business_already_done: boo
         business_already_done,
         description: description.to_string(),
     };
-    Ok(EventBuilder::new(Kind::Custom(KIND_WOT_RATING), serde_json::to_string(&rating)?)
-        .tags([Tag::parse(["l", WOT_LABEL])?, Tag::parse(["d", &wot_d_tag(&to)])?])
-        .finalize(me)?)
+    Ok(EventBuilder::new(
+        Kind::Custom(KIND_WOT_RATING),
+        serde_json::to_string(&rating)?,
+    )
+    .tags([
+        Tag::parse(["l", WOT_LABEL])?,
+        Tag::parse(["d", &wot_d_tag(&to)])?,
+    ])
+    .finalize(me)?)
 }
 
 /// Reads a rating event; `None` if malformed or if `from` is not the author.

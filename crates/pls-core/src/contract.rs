@@ -79,18 +79,36 @@ impl UnsignedContract {
     pub fn new(n: NewContract) -> Result<Self> {
         keys::decode_hex32(&n.file_hash).context("document hash")?;
         if n.clients.len() != 2 {
-            bail!("a contract needs exactly 2 clients, got {}", n.clients.len());
+            bail!(
+                "a contract needs exactly 2 clients, got {}",
+                n.clients.len()
+            );
         }
         if n.arbitrators.is_empty() {
             bail!("a contract needs at least 1 arbitrator");
         }
-        let clients: Vec<String> = n.clients.iter().map(|k| keys::normalize_pubkey(k)).collect::<Result<_>>()?;
-        let arbitrators: Vec<String> = n.arbitrators.iter().map(|k| keys::normalize_pubkey(k)).collect::<Result<_>>()?;
+        let clients: Vec<String> = n
+            .clients
+            .iter()
+            .map(|k| keys::normalize_pubkey(k))
+            .collect::<Result<_>>()?;
+        let arbitrators: Vec<String> = n
+            .arbitrators
+            .iter()
+            .map(|k| keys::normalize_pubkey(k))
+            .collect::<Result<_>>()?;
         let address = multisig::address(&clients, &arbitrators, n.quorum, &n.network)?;
-        let pubkeys = Pubkeys { clients, arbitrators, extra: BTreeMap::new() };
+        let pubkeys = Pubkeys {
+            clients,
+            arbitrators,
+            extra: BTreeMap::new(),
+        };
         Ok(Self {
             version: 0,
-            document: Document { file_hash: n.file_hash.to_lowercase(), pubkeys: pubkeys.clone() },
+            document: Document {
+                file_hash: n.file_hash.to_lowercase(),
+                pubkeys: pubkeys.clone(),
+            },
             collateral: Collateral {
                 network: n.network,
                 kind: "taproot-v0".into(),
@@ -98,7 +116,10 @@ impl UnsignedContract {
                 multisig_address: address,
                 pubkeys: pubkeys.clone(),
             },
-            communication: Communication { kind: "nostr".into(), identifiers: pubkeys },
+            communication: Communication {
+                kind: "nostr".into(),
+                identifiers: pubkeys,
+            },
         })
     }
 
@@ -110,7 +131,11 @@ impl UnsignedContract {
     /// Everyone who must sign: clients, then arbitrators.
     pub fn signers(&self) -> Vec<String> {
         let p = &self.document.pubkeys;
-        p.clients.iter().chain(p.arbitrators.iter()).cloned().collect()
+        p.clients
+            .iter()
+            .chain(p.arbitrators.iter())
+            .cloned()
+            .collect()
     }
 
     /// Signs with a secret key. Fails if that key is not a party.
@@ -164,10 +189,16 @@ impl Contract {
         let mut problems = Vec::new();
 
         if b.version != 0 {
-            problems.push(format!("version {} is not supported (the web app uses 0)", b.version));
+            problems.push(format!(
+                "version {} is not supported (the web app uses 0)",
+                b.version
+            ));
         }
         if b.collateral.kind != "taproot-v0" {
-            problems.push(format!("collateral type {} is not supported", b.collateral.kind));
+            problems.push(format!(
+                "collateral type {} is not supported",
+                b.collateral.kind
+            ));
         }
         if b.document.pubkeys.clients.len() < 2 || b.document.pubkeys.arbitrators.is_empty() {
             problems.push("needs at least 2 clients and 1 arbitrator".into());
