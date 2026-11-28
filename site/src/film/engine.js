@@ -170,7 +170,7 @@ export function initFilm() {
       b0: { x0: -325, x1: 300, y0: -28, y1: 280 }, b2: { x0: -325, x1: 300, y0: -150, y1: 280 } };
     var fw = fit(wide.b0, W, H, hb, H - 4, .5), fc = fit(comp.b0, W, H, hb, H - 4, .5);
     if (fw.k * wide.you.s >= fc.k * comp.you.s) { L = wide; L.f0 = fw; } else { L = comp; L.f0 = fc; }
-    L.f2 = fit(L.b2, W, H, 66, H - 4, .5);
+    L.f2 = fit(L.b2, W, H, W < 720 ? 104 : 66, H - 4, .5);
     put($('nYou'), L.you.x, L.you.y + 54 * L.you.s + 26); put($('rYou'), L.you.x, L.you.y + 54 * L.you.s + 46);
     put($('nMaya'), L.maya.x, L.maya.y + 54 * L.maya.s + 26); put($('rMaya'), L.maya.x, L.maya.y + 54 * L.maya.s + 46);
     put(el.nAna, L.ana.x + 54 * L.ana.s + 8, L.ana.y - 4); put(el.rAna, L.ana.x + 54 * L.ana.s + 8, L.ana.y + 16);
@@ -208,10 +208,45 @@ export function initFilm() {
   /* ---------- the film: p is scroll progress 0..1, t is seconds ---------- */
   var SAY = 'Hire a logo designer, max $50.';
   var t0 = null, pointer = null;
+  /* ---------- the scene card, and the colour of the progress line ---------- */
+  var SCENES = [
+    { step: '', title: '', keys: '', money: '', col: '#f3c357' },
+    { step: 'The deal', title: 'Both lock money', keys: '', money: '$75 goes into the safe', col: '#f3c357' },
+    { step: 'The rule', title: '2 of 3 keys open it', keys: '', money: 'Nobody opens it alone', col: '#7cc4ff' },
+    { step: 'Ending 1 of 3', title: 'All good', keys: 'you,ana', money: '$75 → Ana', col: '#4ade80' },
+    { step: 'Ending 2 of 3', title: 'What if Ana vanishes?', keys: 'you,leo', money: '$75 → You', col: '#ff9f5a' },
+    { step: 'Ending 3 of 3', title: 'What if you disagree?', keys: 'leo,ana', money: '$50 → Ana · $25 → You', col: '#ff6b8b' }
+  ];
+  var CUTS = [.045, .20, .36, .54, .76];
+  var scn = $('scn'), lastScene = -2, afterFilm = false, ticks = [];
+  function showScene(i) {
+    if (i === lastScene) return;
+    lastScene = i;
+    var sc = SCENES[i < 0 ? 0 : i];
+    document.documentElement.style.setProperty('--scene', sc.col);
+    if (!scn || i < 1) return;
+    $('scnStep').textContent = sc.step; $('scnTitle').textContent = sc.title; $('scnMoney').textContent = sc.money;
+    var chips = scn.querySelectorAll('[data-k]');
+    for (var k = 0; k < chips.length; k++) chips[k].classList.toggle('on', sc.keys.indexOf(chips[k].getAttribute('data-k')) >= 0);
+  }
+  /* small gaps on the progress line where one scene ends and the next begins */
+  function layoutTicks() {
+    var bar = $('pageProg') && $('pageProg').parentNode;
+    if (!bar) return;
+    var total = document.documentElement.scrollHeight - window.innerHeight, span = film.offsetHeight - window.innerHeight;
+    var marks = CUTS.concat([1]);
+    for (var k = 0; k < marks.length; k++) {
+      if (!ticks[k]) { ticks[k] = document.createElement('u'); bar.appendChild(ticks[k]); }
+      ticks[k].style.left = (total > 0 ? clamp((film.offsetTop + span * marks[k]) / total) * 100 : 0) + '%';
+    }
+  }
+
   function render(t, p) {
     if (t0 === null) t0 = t;
     var q1 = prog(p, .045, .20), q2 = prog(p, .20, .36), q3 = prog(p, .36, .54), q4 = prog(p, .54, .76), q5 = prog(p, .76, .975);
     var qq = q5 > 0 ? q5 : q4; /* the what-if scene in progress, if any */
+    if (!afterFilm) showScene(p < CUTS[0] ? 0 : p < CUTS[1] ? 1 : p < CUTS[2] ? 2 : p < CUTS[3] ? 3 : p < CUTS[4] ? 4 : 5);
+    if (scn) scn.style.opacity = prog(p, .03, .05);
     var hero = 1 - prog(p, .01, .045);
     var S = L.safe, Y = L.you, M = L.maya, A = L.ana;
     var cam = eio(prog(p, .01, .055)), f0 = L.f0, f2 = L.f2;
@@ -440,6 +475,8 @@ export function initFilm() {
   function readScroll() {
     var r = film.getBoundingClientRect(), span = r.height - window.innerHeight;
     target = span > 0 ? clamp(-r.top / span) : 0;
+    afterFilm = r.bottom < window.innerHeight * .55;
+    if (afterFilm) showScene(-1);
     var doc = document.documentElement, total = doc.scrollHeight - window.innerHeight;
     $('pageProg').style.transform = 'scaleX(' + (total > 0 ? clamp((window.pageYOffset || doc.scrollTop) / total) : 0) + ')';
   }
@@ -453,7 +490,7 @@ export function initFilm() {
   }
   function start() { if (!running) { running = true; requestAnimationFrame(frame); } }
   on(window, 'scroll', readScroll, { passive: true });
-  on(window, 'resize', function () { layout(); layoutEnd(); readScroll(); });
+  on(window, 'resize', function () { layout(); layoutEnd(); layoutTicks(); readScroll(); });
   on(window, 'pointermove', function (ev) {
     var m = svg.getScreenCTM(); if (!m) return;
     var pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
@@ -466,9 +503,10 @@ export function initFilm() {
     io1.observe(film); io2.observe(svg2); observers.push(io1, io2);
   }
   layout(); readScroll(); smooth = target;
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { if (!dead) layout(); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { if (!dead) { layout(); layoutTicks(); } });
   render(performance.now() / 1000, smooth);
   layoutEnd();
+  layoutTicks();
   renderEnd(performance.now() / 1000);
   start();
 
@@ -504,6 +542,8 @@ export function initFilm() {
       dead = true; gliding++;
       off.forEach(function (f) { f(); });
       observers.forEach(function (o) { o.disconnect(); });
+      ticks.forEach(function (u) { if (u.parentNode) u.parentNode.removeChild(u); });
+      document.documentElement.style.removeProperty('--scene');
     }
   };
 }
