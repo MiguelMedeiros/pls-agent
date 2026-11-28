@@ -83,7 +83,7 @@ a{color:inherit;text-underline-offset:3px;}
 svg text{font-family:var(--body);}
 .nm{font:700 17px var(--display);fill:var(--fg);}
 .rl{font:500 13.5px var(--body);fill:var(--mut);}
-.amt{font:800 46px var(--display);fill:var(--gold);}
+.amt{font:800 37px var(--display);fill:var(--gold);}
 .lbl{font:600 12px var(--body);letter-spacing:.08em;fill:#9fb0c9;}
 .say{font:500 17px var(--body);fill:#e9edef;}
 .zz{font:800 20px var(--display);fill:var(--ana);}
