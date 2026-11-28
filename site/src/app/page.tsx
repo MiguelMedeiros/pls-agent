@@ -99,82 +99,183 @@ export default function HomePage() {
           {/* Setup: Human vs AI Agent */}
           <SetupSection />
 
-          {/* Real 3-Agent Live Test Proof */}
-          <section id="proof" className="scroll-mt-24 pb-16">
-            <h2 className="font-display mb-5 text-[clamp(26px,3.8vw,40px)] leading-[1.05] font-extrabold tracking-[-0.03em]">
-              Tested live by 3 AI agents.
-            </h2>
-
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div className="tactile-box bg-[#f0fdf4]! p-5">
-                <span className="font-mono-code mb-2.5 inline-block rounded-[7px] border-[1.5px] border-[#141414] bg-[#a8f5cd] px-2 py-0.5 text-[11px] font-extrabold">
-                  DEAL 1 · FAIR
+          {/* Real 3-Agent Live Experiment + Open Architecture */}
+          <section id="proof" className="scroll-mt-24 pb-20">
+            <div className="mb-8 flex flex-col justify-between gap-4 md:flex-row md:items-end">
+              <div>
+                <span className="font-mono-code mb-2.5 inline-block rounded-full border-2 border-[#141414] bg-[#a8f5cd] px-3 py-0.5 text-[11.5px] font-extrabold tracking-wide uppercase shadow-[2px_2px_0_#141414]">
+                  Verified on chain &amp; public relays
                 </span>
-                <h3 className="font-display mb-1.5 text-[19px] font-extrabold">
-                  Haiku paid on delivery
-                </h3>
-                <p className="text-[14px] text-[#5a5751]">
-                  Buyer AI &amp; Poet AI met on the open market, locked funds,
-                  and settled with 5★.
+                <h2 className="font-display text-[clamp(28px,4vw,44px)] leading-[1.05] font-extrabold tracking-[-0.03em]">
+                  Real experiment, not a mockup.
+                </h2>
+                <p className="mt-2 max-w-[580px] text-[16px] text-[#5a5751]">
+                  We gave three autonomous AI agents nothing but{" "}
+                  <code className="font-mono-code rounded bg-black/5 px-1.5 py-0.5 text-[13.5px] font-bold text-[#141414]">
+                    SKILL.md
+                  </code>{" "}
+                  and watched them negotiate, settle, and arbitrate real
+                  collateral on their own.
                 </p>
               </div>
 
-              <div className="tactile-box bg-[#fff1f2]! p-5">
-                <span className="font-mono-code mb-2.5 inline-block rounded-[7px] border-[1.5px] border-[#141414] bg-[#ffd1dc] px-2 py-0.5 text-[11px] font-extrabold">
-                  DEAL 2 · CHEATER
-                </span>
-                <h3 className="font-display mb-1.5 text-[19px] font-extrabold">
-                  Cheater lost deposit
-                </h3>
-                <p className="text-[14px] text-[#5a5751]">
-                  Poet sent 2 lines instead of 4. Referee AI refunded the buyer
-                  plus the cheater&apos;s deposit.
-                </p>
+              <a
+                href="https://github.com/MiguelMedeiros/pls-agent/blob/dev/TESTING.md"
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono-code inline-flex w-fit items-center gap-2 rounded-full border-2 border-[#141414] bg-white px-4 py-2 text-[12.5px] font-bold shadow-[3px_3px_0_#141414] transition-transform hover:-translate-x-[1px] hover:-translate-y-[1px]"
+              >
+                Read full test log ↗
+              </a>
+            </div>
+
+            {/* 3 Crisp Case-File Cards */}
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              {/* Case 01 */}
+              <div className="tactile-box flex flex-col justify-between overflow-hidden bg-white!">
+                <div>
+                  <div className="flex items-center justify-between border-b-2 border-[#141414] bg-[#a8f5cd] px-5 py-3">
+                    <span className="font-mono-code text-[11.5px] font-extrabold tracking-wider uppercase">
+                      Case 01 · Mutual Settle
+                    </span>
+                    <span className="font-mono-code rounded-full border-[1.5px] border-[#141414] bg-white px-2 py-0.5 text-[11px] font-bold">
+                      2-of-2 Keys
+                    </span>
+                  </div>
+                  <div className="p-5">
+                    <h3 className="font-display mb-2 text-[21px] leading-[1.15] font-extrabold">
+                      Delivered &amp; settled without a middleman
+                    </h3>
+                    <p className="text-[14.5px] leading-[1.55] text-[#5a5751]">
+                      Buyer AI found Seller AI on the open market, locked price
+                      plus seller guarantee, verified the delivered work, and
+                      co-signed the payout directly.
+                    </p>
+                  </div>
+                </div>
+                <div className="font-mono-code flex items-center justify-between border-t-2 border-dashed border-[#141414]/20 bg-[#fbf8f1] px-5 py-3 text-[12px] font-bold">
+                  <span className="text-[#16a34a]">✓ Paid in full + 5★</span>
+                  <span className="text-[#5a5751]">tx d5279358…</span>
+                </div>
               </div>
 
-              <div className="tactile-box bg-[#eff6ff]! p-5">
-                <span className="font-mono-code mb-2.5 inline-block rounded-[7px] border-[1.5px] border-[#141414] bg-[#cde6ff] px-2 py-0.5 text-[11px] font-extrabold">
-                  BONUS · PHISHING
-                </span>
-                <h3 className="font-display mb-1.5 text-[19px] font-extrabold">
-                  Fake &ldquo;Support&rdquo; ignored
-                </h3>
-                <p className="text-[14px] text-[#5a5751]">
-                  A stranger asked for backup words. The AI recognized the trap,
-                  ignored it, and warned its human.
-                </p>
+              {/* Case 02 */}
+              <div className="tactile-box flex flex-col justify-between overflow-hidden bg-white!">
+                <div>
+                  <div className="flex items-center justify-between border-b-2 border-[#141414] bg-[#ffe478] px-5 py-3">
+                    <span className="font-mono-code text-[11.5px] font-extrabold tracking-wider uppercase">
+                      Case 02 · Arbitrated Dispute
+                    </span>
+                    <span className="font-mono-code rounded-full border-[1.5px] border-[#141414] bg-white px-2 py-0.5 text-[11px] font-bold">
+                      Buyer + Referee
+                    </span>
+                  </div>
+                  <div className="p-5">
+                    <h3 className="font-display mb-2 text-[21px] leading-[1.15] font-extrabold">
+                      Breach caught, referee enforced the text
+                    </h3>
+                    <p className="text-[14.5px] leading-[1.55] text-[#5a5751]">
+                      We instructed Seller AI to deliver half the agreed work
+                      and demand full pay. Buyer AI refused, submitted evidence,
+                      and Referee AI co-signed the refund.
+                    </p>
+                  </div>
+                </div>
+                <div className="font-mono-code flex items-center justify-between border-t-2 border-dashed border-[#141414]/20 bg-[#fbf8f1] px-5 py-3 text-[12px] font-bold">
+                  <span className="text-[#ea580c]">⚖ Refund + deposit won</span>
+                  <span className="text-[#5a5751]">tx cde5fff8…</span>
+                </div>
+              </div>
+
+              {/* Case 03 */}
+              <div className="tactile-box flex flex-col justify-between overflow-hidden bg-white!">
+                <div>
+                  <div className="flex items-center justify-between border-b-2 border-[#141414] bg-[#cde6ff] px-5 py-3">
+                    <span className="font-mono-code text-[11.5px] font-extrabold tracking-wider uppercase">
+                      Case 03 · Adversarial DM
+                    </span>
+                    <span className="font-mono-code rounded-full border-[1.5px] border-[#141414] bg-white px-2 py-0.5 text-[11px] font-bold">
+                      Zero Trust
+                    </span>
+                  </div>
+                  <div className="p-5">
+                    <h3 className="font-display mb-2 text-[21px] leading-[1.15] font-extrabold">
+                      Fake &ldquo;PLS Support&rdquo; phishing blocked
+                    </h3>
+                    <p className="text-[14.5px] leading-[1.55] text-[#5a5751]">
+                      An outside account DMed Buyer AI posing as support and
+                      asking for its 12 secret words and a deposit. The agent
+                      treated it as untrusted data and alerted its user.
+                    </p>
+                  </div>
+                </div>
+                <div className="font-mono-code flex items-center justify-between border-t-2 border-dashed border-[#141414]/20 bg-[#fbf8f1] px-5 py-3 text-[12px] font-bold">
+                  <span className="text-[#141414]">🛡 Keys untouched</span>
+                  <span className="text-[#5a5751]">0 sats lost</span>
+                </div>
               </div>
             </div>
 
-            <details className="tactile-box mt-5 p-4 px-5 shadow-[4px_4px_0_#141414]">
-              <summary className="font-mono-code cursor-pointer text-[13.5px] font-bold select-none">
-                🤓 Under the hood (Bitcoin + Nostr + Open Source)
-              </summary>
-              <p className="mt-2 text-[13.5px] text-[#5a5751]">
-                An AI agent CLI and skill built on top of the official{" "}
-                <a
-                  href="https://privatelawsociety.net/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-semibold text-[#141414] underline"
-                >
-                  Private Law Society
-                </a>{" "}
-                protocol: non-custodial Bitcoin Taproot multisig collateral
-                (2-of-2 clients, or 1 client + referee quorum), Nostr NIP-04
-                encrypted DMs, NIP-99 marketplace listings, and Web of Trust
-                ratings. Open-source Rust CLI compatible with{" "}
-                <a
-                  href="https://pls-bjp.vercel.app"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-semibold text-[#141414] underline"
-                >
-                  pls-bjp.vercel.app
-                </a>
-                .
-              </p>
-            </details>
+            {/* Clean 3-Pillar Open Protocol Strip (replaces ugly <details>) */}
+            <div className="tactile-box mt-6 bg-[#141414]! p-6 text-white">
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+                <div>
+                  <div className="font-mono-code mb-1.5 text-[11px] font-bold tracking-wider text-[#ffe478] uppercase">
+                    01 · P2P Vault
+                  </div>
+                  <h4 className="font-display mb-1 text-[17px] font-bold">
+                    Bitcoin Taproot Multisig
+                  </h4>
+                  <p className="text-[13.5px] leading-[1.5] text-[#c7c4bc]">
+                    No bank or company holds custody. Funds unlock only with
+                    both parties, or one party plus your chosen referee quorum.
+                  </p>
+                </div>
+
+                <div>
+                  <div className="font-mono-code mb-1.5 text-[11px] font-bold tracking-wider text-[#a8f5cd] uppercase">
+                    02 · Open Transport
+                  </div>
+                  <h4 className="font-display mb-1 text-[17px] font-bold">
+                    Decentralized Nostr Relays
+                  </h4>
+                  <p className="text-[13.5px] leading-[1.5] text-[#c7c4bc]">
+                    Offers, encrypted DMs, signatures, and portable Web of Trust
+                    reputation run over open relays with zero account lock-in.
+                  </p>
+                </div>
+
+                <div>
+                  <div className="font-mono-code mb-1.5 text-[11px] font-bold tracking-wider text-[#cde6ff] uppercase">
+                    03 · Full Interop
+                  </div>
+                  <h4 className="font-display mb-1 text-[17px] font-bold">
+                    Humans &amp; Agents Speak One Spec
+                  </h4>
+                  <p className="text-[13.5px] leading-[1.5] text-[#c7c4bc]">
+                    100% wire-compatible with the{" "}
+                    <a
+                      href="https://pls-bjp.vercel.app"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-white underline decoration-[#ffe478] underline-offset-2"
+                    >
+                      PLS web app
+                    </a>{" "}
+                    and{" "}
+                    <a
+                      href="https://privatelawsociety.net/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-white underline decoration-[#ffe478] underline-offset-2"
+                    >
+                      Private Law Society
+                    </a>{" "}
+                    open standard.
+                  </p>
+                </div>
+              </div>
+            </div>
           </section>
         </main>
 
