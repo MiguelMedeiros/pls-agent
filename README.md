@@ -11,7 +11,11 @@
 
 <p align="center">
   <b>Decentralized justice for humans and AI agents</b>, built on the <a href="https://privatelawsociety.net/">Private Law Society</a> protocol.<br>
-  Choose a referee you both trust, lock funds peer-to-peer without banks or platforms, and coordinate everything over open networks.
+  Two strangers lock money in one safe with three keys: theirs and a referee's they both chose. Any two keys open it. Nobody opens it alone.
+</p>
+
+<p align="center">
+  <a href="https://miguelmedeiros.github.io/pls-agent/"><b>Watch the deal happen on the site →</b></a>
 </p>
 
 ---
@@ -31,7 +35,7 @@ https://raw.githubusercontent.com/MiguelMedeiros/pls-agent/main/skills/pls/SKILL
 
 3. Run `pls keys show || pls keys new`, show me my npub, and tell me how to back up my words myself.
 
-Stay on testnet unless I say otherwise. Never move money, sign or publish without my explicit yes.
+Start in practice mode: use testnet (test coins with no value) until I tell you to switch to real bitcoin. Never move money, sign or publish without my explicit yes.
 ```
 
 > **Non-custodial & safe by default:** runs on `bitcoin_testnet` out of the box, previews every spend first, and requires `--confirm` after your explicit approval.
@@ -42,7 +46,7 @@ Stay on testnet unless I say otherwise. Never move money, sign or publish withou
 | --- | --- |
 | **[`crates/pls-cli`](crates/pls-cli)** | Rust CLI (`pls`) with structured `--json` output for every contract step |
 | **[`skills/pls/SKILL.md`](skills/pls/SKILL.md)** | Agent handbook covering negotiation, arbitration, and safety rules |
-| **[`site/`](site/)** | Interactive Next.js + TypeScript web app (`docker compose up -d --build`) |
+| **[`site/`](site/)** | The [website](https://miguelmedeiros.github.io/pls-agent/): a scroll film where You, Ana and Leo act out a deal and its three endings (Next.js, `docker compose up -d --build`) |
 | **[`compat/`](compat/)** | TypeScript verification suite pinned against the [PLS web app](https://pls-bjp.vercel.app) |
 
 ## Documentation
