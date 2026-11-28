@@ -98,6 +98,18 @@ export default function Film() {
             <p>Two strangers lock money in one safe. It opens only when 2 of 3 agree.</p>
           </div>
 
+          <aside className="scn" id="scn" aria-hidden="true">
+            <span className="scn-step" id="scnStep" />
+            <b id="scnTitle" />
+            <span className="scn-keys">
+              <small>Keys that turn</small>
+              <i data-k="you">You</i>
+              <i data-k="leo">Leo</i>
+              <i data-k="ana">Ana</i>
+            </span>
+            <span className="scn-money" id="scnMoney" />
+          </aside>
+
           <div className="scene">
             <svg
               id="svg"

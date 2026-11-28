@@ -98,3 +98,24 @@ svg text{font-family:var(--body);}
 @media (max-height:760px) and (min-width:721px){ .head p{display:none;} }
 @media (prefers-reduced-motion:reduce){ .cue b{animation:none;} }
 .foot p{margin:0;}
+
+/* The scene card and the colour of the progress line follow the scene in view (--scene is set by film/engine.js). */
+.progress i{background:var(--scene,var(--gold));transition:background-color .4s ease;}
+.progress u{position:absolute;top:0;bottom:0;width:3px;margin-left:-1.5px;background:var(--bg);}
+.cap .tag{color:var(--scene,var(--gold));border-color:currentColor;transition:color .4s ease;}
+.scn{position:absolute;z-index:4;left:max(16px,env(safe-area-inset-left,0px));top:calc(76px + env(safe-area-inset-top,0px));width:236px;display:flex;flex-direction:column;gap:7px;padding:12px 14px 13px;text-align:left;background:rgba(16,26,46,.92);border:1px solid var(--line);border-left:4px solid var(--scene,var(--gold));border-radius:14px;opacity:0;pointer-events:none;transition:border-color .4s ease;}
+.scn-step{font:700 11.5px var(--body);letter-spacing:.08em;text-transform:uppercase;color:var(--scene,var(--gold));transition:color .4s ease;}
+.scn b{font:800 19px/1.15 var(--display);}
+.scn-keys{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+.scn-keys small{flex-basis:100%;font:500 11.5px var(--body);color:var(--mut);}
+.scn-keys i{font:600 12px var(--body);font-style:normal;border:1.5px solid var(--line);color:var(--mut);border-radius:999px;padding:2px 10px;transition:background-color .3s ease,color .3s ease,border-color .3s ease;}
+.scn-keys i.on{color:#0b1220;border-color:transparent;}
+.scn-keys i.on[data-k="you"]{background:var(--you);}
+.scn-keys i.on[data-k="leo"]{background:var(--ana);}
+.scn-keys i.on[data-k="ana"]{background:var(--maya);}
+.scn-money{font:600 13.5px var(--body);}
+@media (max-width:720px){
+  .scn{left:0;right:0;top:calc(52px + env(safe-area-inset-top,0px));width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:3px 10px;padding:8px 16px;border:0;border-bottom:1px solid var(--line);border-left:4px solid var(--scene,var(--gold));border-radius:0;}
+  .scn b{font-size:15px;}
+  .scn-keys small,.scn-money{display:none;}
+}
