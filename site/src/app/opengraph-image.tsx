@@ -63,7 +63,7 @@ export default function OpenGraphImage() {
               gap: 18,
             }}
           >
-            <span>You chat.</span>
+            <span>Decentralized justice,</span>
             <span
               style={{
                 background: "#ffe478",
@@ -73,7 +73,7 @@ export default function OpenGraphImage() {
                 boxShadow: "6px 6px 0 #141414",
               }}
             >
-              Your AI protects.
+              driven by your AI.
             </span>
           </div>
           <div style={{ fontSize: 30, color: "#52504b", maxWidth: 940 }}>

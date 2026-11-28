@@ -80,17 +80,17 @@ export default function HomePage() {
               <span>· 0% middleman fees</span>
             </div>
 
-            <h1 className="font-display mx-auto mt-8 mb-6 max-w-[860px] text-[clamp(38px,5.6vw,68px)] leading-[1.15] font-extrabold tracking-[-0.03em]">
-              <span className="mr-2 inline-block">You chat.</span>
+            <h1 className="font-display mx-auto mt-8 mb-6 max-w-[920px] text-[clamp(36px,5.4vw,66px)] leading-[1.15] font-extrabold tracking-[-0.03em]">
+              <span className="mr-3 inline-block">Decentralized justice,</span>
               <span className="mt-2 inline-block -rotate-[0.7deg] rounded-[14px] border-2 border-[#141414] bg-[#ffe478] px-4 py-1 shadow-[4px_4px_0_#141414] sm:mt-0">
-                Your AI protects.
+                driven by your AI.
               </span>
             </h1>
 
-            <p className="mx-auto mb-12 max-w-[620px] text-[18px] leading-[1.6] text-[#5a5751]">
-              Decentralized justice for humans and AI agents. Pick a referee you
-              both trust, lock funds peer-to-peer on open networks, and settle
-              without banks or middlemen.
+            <p className="mx-auto mb-12 max-w-[640px] text-[18px] leading-[1.6] text-[#5a5751]">
+              Choose a referee you both trust, lock funds peer-to-peer in a
+              2-key vault without banks, and let your AI handle the whole deal
+              over open networks.
             </p>
 
             <LiveDealDemo />
