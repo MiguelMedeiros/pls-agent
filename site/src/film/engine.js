@@ -77,7 +77,7 @@ export function initFilm() {
   function coinSVG(i) {
     return '<g id="coin' + i + '" opacity="0"><circle r="14" fill="' + C.gold + '" stroke="' + C.goldDk + '" stroke-width="2.5"></circle>' +
       '<path d="M-7 -6 A10 10 0 0 1 5 -9" fill="none" stroke="#fff3c4" stroke-width="2.4" stroke-linecap="round"></path>' +
-      '<text x="0" y="5.5" text-anchor="middle" style="font:800 15px Inter,system-ui,sans-serif;fill:#7a5512">$</text></g>';
+      '<text x="0" y="5.5" text-anchor="middle" style="font:800 16px Inter,system-ui,sans-serif;fill:#7a5512">₿</text></g>';
   }
   var html = '<defs>' + halo('you', C.you) + halo('maya', C.maya) + halo('ana', C.ana) +
     '<radialGradient id="sheen" cx="34%" cy="22%" r="80%"><stop offset="0%" stop-color="#ffffff" stop-opacity=".24"></stop><stop offset="45%" stop-color="#ffffff" stop-opacity=".04"></stop><stop offset="100%" stop-color="#000000" stop-opacity=".16"></stop></radialGradient>' +
@@ -94,12 +94,12 @@ export function initFilm() {
     '<circle cx="-22" cy="-100.5" r="2" fill="#ffffff"></circle><circle cx="26" cy="-100.5" r="2" fill="#ffffff"></circle></g>' +
     '<rect x="-98" y="-66" width="196" height="138" rx="16" fill="#070b14"></rect>' +
     '<ellipse id="glowIn" cx="0" cy="6" rx="120" ry="92" fill="url(#glow)" opacity="0"></ellipse>' +
-    '<text class="amt" id="amtIn" x="0" y="56" text-anchor="middle" opacity="0" style="font-size:34px">$0</text>' +
+    '<text class="amt" id="amtIn" x="0" y="56" text-anchor="middle" opacity="0" style="font-size:25px">0 sats</text>' +
     '<g id="door"><rect x="-98" y="-66" width="196" height="138" rx="16" fill="' + C.door + '" stroke="' + C.steelDk + '" stroke-width="3"></rect>' +
     '<g id="doorFace"><rect x="-84" y="-52" width="168" height="110" rx="10" fill="none" stroke="#4a6491" stroke-width="2"></rect>' +
     '<rect x="-102" y="-44" width="9" height="26" rx="3" fill="' + C.steelDk + '"></rect><rect x="-102" y="24" width="9" height="26" rx="3" fill="' + C.steelDk + '"></rect>' +
     '<rect x="72" y="-18" width="8" height="42" rx="4" fill="#9fb0c9"></rect>' +
-    '<text class="amt" id="amt" x="-8" y="18" text-anchor="middle">$0</text>' +
+    '<text class="amt" id="amt" x="-8" y="16" text-anchor="middle">0</text>' +
     '<text class="lbl" id="lbl" x="-8" y="42" text-anchor="middle"></text></g></g>' +
     slotSVG(-64, C.you, 'litYou') + slotSVG(0, C.ana, 'litAna') + slotSVG(64, C.maya, 'litMaya') +
     '</g></g>';
@@ -206,16 +206,18 @@ export function initFilm() {
   }
 
   /* ---------- the film: p is scroll progress 0..1, t is seconds ---------- */
-  var SAY = 'Hire a logo designer, max $50.';
+  var SAY = 'Hire a logo designer, max 50k sats.';
+  /* the film counts in coins of 12,500 sats: 50,000 for the price, 25,000 for the deposit */
+  function sats(units) { return (Math.round(units * 2) * 500).toLocaleString('en-US'); }
   var t0 = null, pointer = null;
   /* ---------- the scene card, and the colour of the progress line ---------- */
   var SCENES = [
     { step: '', title: '', keys: '', money: '', col: '#f3c357' },
-    { step: 'The deal', title: 'Both lock money', keys: '', money: '$75 goes into the safe', col: '#f3c357' },
+    { step: 'The deal', title: 'Both lock money', keys: '', money: '75,000 sats go into the safe', col: '#f3c357' },
     { step: 'The rule', title: '2 of 3 keys open it', keys: '', money: 'Nobody opens it alone', col: '#7cc4ff' },
-    { step: 'Ending 1 of 3', title: 'All good', keys: 'you,ana', money: '$75 → Ana', col: '#4ade80' },
-    { step: 'Ending 2 of 3', title: 'What if Ana vanishes?', keys: 'you,leo', money: '$75 → You', col: '#ff9f5a' },
-    { step: 'Ending 3 of 3', title: 'What if you disagree?', keys: 'leo,ana', money: '$50 → Ana · $25 → You', col: '#ff6b8b' }
+    { step: 'Ending 1 of 3', title: 'All good', keys: 'you,ana', money: '75,000 sats → Ana', col: '#4ade80' },
+    { step: 'Ending 2 of 3', title: 'What if Ana vanishes?', keys: 'you,leo', money: '75,000 sats → You', col: '#ff9f5a' },
+    { step: 'Ending 3 of 3', title: 'What if you disagree?', keys: 'leo,ana', money: '50,000 → Ana · 25,000 → You', col: '#ff6b8b' }
   ];
   var CUTS = [.045, .20, .36, .54, .76];
   var scn = $('scn'), lastScene = -2, afterFilm = false, ticks = [];
@@ -316,8 +318,8 @@ export function initFilm() {
     var rw = $('rew');
     rw.setAttribute('transform', 'translate(' + S.x + ' ' + (S.y - 158 * S.s) + ') scale(' + S.s + ')');
     rw.setAttribute('opacity', qq > 0 ? prog(qq, 0, .03) * (1 - prog(qq, .13, .17)) : 0);
-    el.amt.textContent = '$' + Math.round(amount);
-    el.lbl.textContent = open > .5 ? '' : (q1 >= 1 ? 'LOCKED' : '');
+    el.amt.textContent = sats(amount);
+    el.lbl.textContent = open > .5 ? '' : (q1 >= 1 ? 'SATS · LOCKED' : 'SATS');
 
     /* the safe: asleep, wakes when money arrives, opens when two keys turn */
     var awake = prog(q1, .02, .1);
@@ -328,7 +330,7 @@ export function initFilm() {
     el.safeEyes.setAttribute('transform', 'translate(0 ' + (-98 * (1 - sk)) + ') scale(1 ' + sk + ')');
     el.door.setAttribute('transform', 'translate(-98 0) scale(' + (1 - .9 * open) + ' 1) translate(98 0)');
     el.doorFace.setAttribute('opacity', 1 - prog(open, 0, .22));
-    el.amtIn.textContent = el.amt.textContent;
+    el.amtIn.textContent = el.amt.textContent + ' sats';
     el.amtIn.setAttribute('opacity', prog(open, .45, .85));
     el.glow.setAttribute('opacity', open * (amount > 1 ? .9 : .35));
 
