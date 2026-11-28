@@ -119,3 +119,19 @@ svg text{font-family:var(--body);}
   .scn b{font-size:15px;}
   .scn-keys small,.scn-money{display:none;}
 }
+
+/* Practice and real bitcoin must not look alike: a hollow green test coin against a solid orange one. */
+.mode .practice{--m:#4ade80;}
+.mode .real{--m:#f7931a;}
+.mode button{flex-direction:row;align-items:center;gap:14px;min-width:250px;opacity:.72;transition:opacity .2s ease,border-color .2s ease,background-color .2s ease;}
+.mode button:hover{opacity:1;}
+.mode button span{display:flex;flex-direction:column;align-items:flex-start;gap:3px;}
+.mode button em{font:700 10.5px var(--body);font-style:normal;letter-spacing:.1em;text-transform:uppercase;color:var(--m);border:1.5px solid var(--m);border-radius:999px;padding:1px 8px;}
+.mode .coin{width:44px;height:44px;flex:none;color:var(--m);}
+.mode .coin text{font:800 20px var(--body);fill:currentColor;}
+.mode .real .coin text{fill:#0b1220;font-size:22px;}
+.mode button[aria-pressed="true"]{opacity:1;border-color:var(--m);background:color-mix(in srgb,var(--m) 13%,var(--bg2));}
+.mode button:focus-visible{outline-color:var(--m);}
+.modenote.practice{color:#a7e8c0;}
+.modenote.real{color:#ffc98a;}
+@media (max-width:560px){ .mode button{min-width:0;width:100%;} }

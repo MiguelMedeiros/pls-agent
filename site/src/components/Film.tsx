@@ -166,16 +166,30 @@ export default function Film() {
           Paste one prompt. It asks your yes before every move. Choose how it starts:
         </p>
         <div className="mode" role="group" aria-label="Which money to start with">
-          <button type="button" aria-pressed={mode === "practice"} onClick={() => pick("practice")}>
-            <b>Practice</b>
-            <small>Test coins, worth nothing</small>
+          <button type="button" className="practice" aria-pressed={mode === "practice"} onClick={() => pick("practice")}>
+            <svg className="coin" viewBox="0 0 44 44" aria-hidden="true">
+              <circle cx="22" cy="22" r="18" fill="none" stroke="currentColor" strokeWidth="3" strokeDasharray="5 5" />
+              <text x="22" y="28.5" textAnchor="middle">t</text>
+            </svg>
+            <span>
+              <em>Testnet</em>
+              <b>Practice</b>
+              <small>Test coins, worth nothing</small>
+            </span>
           </button>
-          <button type="button" aria-pressed={mode === "real"} onClick={() => pick("real")}>
-            <b>Real bitcoin</b>
-            <small>Beta: start small</small>
+          <button type="button" className="real" aria-pressed={mode === "real"} onClick={() => pick("real")}>
+            <svg className="coin" viewBox="0 0 44 44" aria-hidden="true">
+              <circle cx="22" cy="22" r="19" fill="currentColor" />
+              <text x="22" y="29" textAnchor="middle">₿</text>
+            </svg>
+            <span>
+              <em>Mainnet</em>
+              <b>Real bitcoin</b>
+              <small>Real money. Beta: start small</small>
+            </span>
           </button>
         </div>
-        <p className="modenote">{MODE_NOTE[mode]}</p>
+        <p className={`modenote ${mode}`}>{MODE_NOTE[mode]}</p>
         <button className="btn" type="button" onClick={copy}>
           {copyLabel}
         </button>
