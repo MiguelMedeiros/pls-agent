@@ -34,9 +34,17 @@ pub fn btc_network(name: &str) -> Result<BtcNetwork> {
 }
 
 /// Builds the multisig for a contract.
-pub fn build(clients: &[String], arbitrators: &[String], quorum: u32, network: &str) -> Result<Multisig> {
+pub fn build(
+    clients: &[String],
+    arbitrators: &[String],
+    quorum: u32,
+    network: &str,
+) -> Result<Multisig> {
     let parts: IndexSet<_> = clients.iter().map(|k| xonly(k)).collect::<Result<_>>()?;
-    let arbs: IndexSet<_> = arbitrators.iter().map(|k| xonly(k)).collect::<Result<_>>()?;
+    let arbs: IndexSet<_> = arbitrators
+        .iter()
+        .map(|k| xonly(k))
+        .collect::<Result<_>>()?;
     if parts.len() != clients.len() || arbs.len() != arbitrators.len() {
         bail!("the same public key appears twice");
     }
@@ -52,6 +60,13 @@ pub fn build(clients: &[String], arbitrators: &[String], quorum: u32, network: &
 }
 
 /// The collateral address for a contract.
-pub fn address(clients: &[String], arbitrators: &[String], quorum: u32, network: &str) -> Result<String> {
-    Ok(build(clients, arbitrators, quorum, network)?.address().to_string())
+pub fn address(
+    clients: &[String],
+    arbitrators: &[String],
+    quorum: u32,
+    network: &str,
+) -> Result<String> {
+    Ok(build(clients, arbitrators, quorum, network)?
+        .address()
+        .to_string())
 }

@@ -52,11 +52,18 @@ pub fn load() -> Result<Identity> {
         return from_secret(&secret);
     }
     let path = identity_path()?;
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("no identity yet; run `pls keys new` or `pls keys import` ({})", path.display()))?;
+    let text = fs::read_to_string(&path).with_context(|| {
+        format!(
+            "no identity yet; run `pls keys new` or `pls keys import` ({})",
+            path.display()
+        )
+    })?;
     let stored: Stored = serde_json::from_str(&text).context("identity file is corrupt")?;
     let keys = Keys::parse(&stored.nsec).context("identity file has an invalid key")?;
-    Ok(Identity { keys, mnemonic: stored.mnemonic })
+    Ok(Identity {
+        keys,
+        mnemonic: stored.mnemonic,
+    })
 }
 
 /// Parses a mnemonic, an `nsec1...` or a 64-char hex secret.
@@ -65,10 +72,16 @@ pub fn from_secret(input: &str) -> Result<Identity> {
     if input.split_whitespace().count() >= 12 {
         let words = input.split_whitespace().collect::<Vec<_>>().join(" ");
         let keys = Keys::from_mnemonic(&words, None).context("invalid mnemonic")?;
-        return Ok(Identity { keys, mnemonic: Some(words) });
+        return Ok(Identity {
+            keys,
+            mnemonic: Some(words),
+        });
     }
     let keys = Keys::parse(input).context("not a mnemonic, nsec or hex secret key")?;
-    Ok(Identity { keys, mnemonic: None })
+    Ok(Identity {
+        keys,
+        mnemonic: None,
+    })
 }
 
 /// A new key from a fresh 12-word mnemonic.

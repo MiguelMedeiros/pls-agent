@@ -84,7 +84,12 @@ pub struct PathView {
 
 fn contract_multisig(c: &UnsignedContract) -> Result<Multisig> {
     let col = &c.collateral;
-    let m = multisig::build(&col.pubkeys.clients, &col.pubkeys.arbitrators, col.arbitrators_quorum, &col.network)?;
+    let m = multisig::build(
+        &col.pubkeys.clients,
+        &col.pubkeys.arbitrators,
+        col.arbitrators_quorum,
+        &col.network,
+    )?;
     if m.address().to_string() != col.multisig_address {
         bail!("contract multisig address does not match its keys");
     }
@@ -132,8 +137,17 @@ fn estimate_vsize(psbt: &Psbt, outputs: &[TxOut]) -> f64 {
     }
     for input in &psbt.inputs {
         weight += 41.0 * 4.0;
-        let (cb, (script, _)) = input.tap_scripts.iter().next().expect("PSBT from pls-bitcoin-lib has a leaf");
-        let n_keys = script.instructions().filter(|i| matches!(i, Ok(bitcoin::script::Instruction::PushBytes(b)) if b.len() == 32)).count();
+        let (cb, (script, _)) = input
+            .tap_scripts
+            .iter()
+            .next()
+            .expect("PSBT from pls-bitcoin-lib has a leaf");
+        let n_keys = script
+            .instructions()
+            .filter(
+                |i| matches!(i, Ok(bitcoin::script::Instruction::PushBytes(b)) if b.len() == 32),
+            )
+            .count();
         weight += 1.0 + n_keys as f64 * 65.0 + (script.len() + 3) as f64 + (cb.size() + 1) as f64;
     }
     weight / 4.0
@@ -142,18 +156,35 @@ fn estimate_vsize(psbt: &Psbt, outputs: &[TxOut]) -> f64 {
 fn lib_utxos(utxos: &[Utxo]) -> Result<Vec<LibUtxo>> {
     utxos
         .iter()
-        .map(|u| Ok(LibUtxo { outpoint: OutPoint { txid: Txid::from_str(&u.txid)?, vout: u.vout }, value: Amount::from_sat(u.value) }))
+        .map(|u| {
+            Ok(LibUtxo {
+                outpoint: OutPoint {
+                    txid: Txid::from_str(&u.txid)?,
+                    vout: u.vout,
+                },
+                value: Amount::from_sat(u.value),
+            })
+        })
         .collect()
 }
 
 /// Starts a spend: one signed PSBT per leaf that contains the signer's key.
-pub fn start(contract: &UnsignedContract, secret: &[u8; 32], utxos: &[Utxo], plan: &Plan) -> Result<Vec<PsbtMetadata>> {
+pub fn start(
+    contract: &UnsignedContract,
+    secret: &[u8; 32],
+    utxos: &[Utxo],
+    plan: &Plan,
+) -> Result<Vec<PsbtMetadata>> {
     if utxos.is_empty() {
         bail!("the collateral address has no coins");
     }
     let m = contract_multisig(contract)?;
     let (_, me) = xonly_of(secret)?;
-    let leaves: Vec<_> = m.scripts().into_iter().filter(|s| s.combination.contains(&me)).collect();
+    let leaves: Vec<_> = m
+        .scripts()
+        .into_iter()
+        .filter(|s| s.combination.contains(&me))
+        .collect();
     if leaves.is_empty() {
         bail!("your key is not in this contract's multisig");
     }
@@ -163,24 +194,40 @@ pub fn start(contract: &UnsignedContract, secret: &[u8; 32], utxos: &[Utxo], pla
     let mut outs: Vec<TxOut> = plan
         .pay
         .iter()
-        .map(|(a, v)| TxOut { value: Amount::from_sat(*v), script_pubkey: a.script_pubkey() })
+        .map(|(a, v)| TxOut {
+            value: Amount::from_sat(*v),
+            script_pubkey: a.script_pubkey(),
+        })
         .collect();
 
     if let Some(rest) = &plan.rest_to {
         // Size with the largest leaf, so every PSBT carries the same outputs.
         let mut probe = outs.clone();
-        probe.push(TxOut { value: Amount::from_sat(0), script_pubkey: rest.script_pubkey() });
+        probe.push(TxOut {
+            value: Amount::from_sat(0),
+            script_pubkey: rest.script_pubkey(),
+        });
         let mut vsize: f64 = 0.0;
         for leaf in &leaves {
-            let p = m.start_tx_spending(SpendingData { redeem_script: leaf.leaf.clone(), utxos: lib_utxos(utxos)?, outs: probe.clone(), lock_time: plan.lock_time })?;
+            let p = m.start_tx_spending(SpendingData {
+                redeem_script: leaf.leaf.clone(),
+                utxos: lib_utxos(utxos)?,
+                outs: probe.clone(),
+                lock_time: plan.lock_time,
+            })?;
             vsize = vsize.max(estimate_vsize(&p, &probe));
         }
         let fee = (vsize * plan.fee_rate).ceil() as u64;
         let left = total
             .checked_sub(fixed + fee)
             .filter(|v| *v >= 330)
-            .ok_or_else(|| anyhow!("collateral {total} sats does not cover payments {fixed} plus fee {fee}"))?;
-        outs.push(TxOut { value: Amount::from_sat(left), script_pubkey: rest.script_pubkey() });
+            .ok_or_else(|| {
+                anyhow!("collateral {total} sats does not cover payments {fixed} plus fee {fee}")
+            })?;
+        outs.push(TxOut {
+            value: Amount::from_sat(left),
+            script_pubkey: rest.script_pubkey(),
+        });
     } else if fixed > total {
         bail!("payments {fixed} sats exceed the collateral {total} sats");
     }
@@ -190,7 +237,12 @@ pub fn start(contract: &UnsignedContract, secret: &[u8; 32], utxos: &[Utxo], pla
 
     let mut metas = Vec::new();
     for leaf in leaves {
-        let mut psbt = m.start_tx_spending(SpendingData { redeem_script: leaf.leaf.clone(), utxos: lib_utxos(utxos)?, outs: outs.clone(), lock_time: plan.lock_time })?;
+        let mut psbt = m.start_tx_spending(SpendingData {
+            redeem_script: leaf.leaf.clone(),
+            utxos: lib_utxos(utxos)?,
+            outs: outs.clone(),
+            lock_time: plan.lock_time,
+        })?;
         sign_psbt(&mut psbt, secret)?;
         metas.push(to_meta(&psbt, &leaf.combination));
     }
@@ -217,28 +269,51 @@ fn sign_psbt(psbt: &mut Psbt, secret: &[u8; 32]) -> Result<()> {
     let prevouts: Vec<TxOut> = psbt
         .inputs
         .iter()
-        .map(|i| i.witness_utxo.clone().ok_or_else(|| anyhow!("PSBT input without witness_utxo")))
+        .map(|i| {
+            i.witness_utxo
+                .clone()
+                .ok_or_else(|| anyhow!("PSBT input without witness_utxo"))
+        })
         .collect::<Result<_>>()?;
     let mut sigs = Vec::new();
     {
         let mut cache = SighashCache::new(&psbt.unsigned_tx);
         for (i, input) in psbt.inputs.iter().enumerate() {
-            let (_, (script, ver)) = input.tap_scripts.iter().next().ok_or_else(|| anyhow!("PSBT input without a leaf"))?;
+            let (_, (script, ver)) = input
+                .tap_scripts
+                .iter()
+                .next()
+                .ok_or_else(|| anyhow!("PSBT input without a leaf"))?;
             let leaf = TapLeafHash::from_script(script, *ver);
-            let hash = cache.taproot_script_spend_signature_hash(i, &Prevouts::All(&prevouts), leaf, TapSighashType::Default)?;
-            let sig = secp.sign_schnorr_no_aux_rand(&Message::from_digest(hash.to_byte_array()), &kp);
+            let hash = cache.taproot_script_spend_signature_hash(
+                i,
+                &Prevouts::All(&prevouts),
+                leaf,
+                TapSighashType::Default,
+            )?;
+            let sig =
+                secp.sign_schnorr_no_aux_rand(&Message::from_digest(hash.to_byte_array()), &kp);
             sigs.push((leaf, sig));
         }
     }
     for (input, (leaf, sig)) in psbt.inputs.iter_mut().zip(sigs) {
-        input.tap_script_sigs.insert((me, leaf), bitcoin::taproot::Signature { signature: sig, sighash_type: TapSighashType::Default });
+        input.tap_script_sigs.insert(
+            (me, leaf),
+            bitcoin::taproot::Signature {
+                signature: sig,
+                sighash_type: TapSighashType::Default,
+            },
+        );
     }
     Ok(())
 }
 
 /// Checks that PSBTs really spend this contract's collateral through its own
 /// leaves, all to the same outputs. Returns them parsed.
-pub fn validate(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<Vec<(Psbt, Vec<XOnlyPublicKey>)>> {
+pub fn validate(
+    contract: &UnsignedContract,
+    metas: &[PsbtMetadata],
+) -> Result<Vec<(Psbt, Vec<XOnlyPublicKey>)>> {
     if metas.is_empty() {
         bail!("no PSBTs");
     }
@@ -250,7 +325,10 @@ pub fn validate(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<V
         let psbt = parse_psbt(&meta.psbt_hex)?;
         let keys = meta_keys(meta)?;
         for input in &psbt.inputs {
-            let wu = input.witness_utxo.as_ref().ok_or_else(|| anyhow!("input without witness_utxo"))?;
+            let wu = input
+                .witness_utxo
+                .as_ref()
+                .ok_or_else(|| anyhow!("input without witness_utxo"))?;
             if wu.script_pubkey != collateral_spk {
                 bail!("a PSBT spends coins that are not this contract's collateral");
             }
@@ -258,7 +336,10 @@ pub fn validate(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<V
                 bail!("a PSBT input does not name exactly one leaf");
             }
             let (_, (script, _)) = input.tap_scripts.iter().next().unwrap();
-            let leaf = leaves.iter().find(|l| &l.leaf == script).ok_or_else(|| anyhow!("a PSBT uses a script that is not in this contract"))?;
+            let leaf = leaves
+                .iter()
+                .find(|l| &l.leaf == script)
+                .ok_or_else(|| anyhow!("a PSBT uses a script that is not in this contract"))?;
             if leaf.combination != keys {
                 bail!("a PSBT's listed keys do not match its script");
             }
@@ -285,12 +366,19 @@ pub fn summarize(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<
     let parsed = validate(contract, metas)?;
     let network = btc_network(&contract.collateral.network)?;
     let tx = &parsed[0].0.unsigned_tx;
-    let inputs_sats: u64 = parsed[0].0.inputs.iter().map(|i| i.witness_utxo.as_ref().unwrap().value.to_sat()).sum();
+    let inputs_sats: u64 = parsed[0]
+        .0
+        .inputs
+        .iter()
+        .map(|i| i.witness_utxo.as_ref().unwrap().value.to_sat())
+        .sum();
     let outputs: Vec<OutputView> = tx
         .output
         .iter()
         .map(|o| OutputView {
-            address: Address::from_script(&o.script_pubkey, network).map(|a| a.to_string()).unwrap_or_else(|_| o.script_pubkey.to_hex_string()),
+            address: Address::from_script(&o.script_pubkey, network)
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| o.script_pubkey.to_hex_string()),
             sats: o.value.to_sat(),
         })
         .collect();
@@ -301,7 +389,11 @@ pub fn summarize(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<
             keys: keys.iter().map(|k| k.to_string()).collect(),
             signed_by: keys
                 .iter()
-                .filter(|k| p.inputs.iter().all(|i| i.tap_script_sigs.keys().any(|(x, _)| x == *k)))
+                .filter(|k| {
+                    p.inputs
+                        .iter()
+                        .all(|i| i.tap_script_sigs.keys().any(|(x, _)| x == *k))
+                })
                 .map(|k| k.to_string())
                 .collect(),
         })
@@ -318,7 +410,11 @@ pub fn summarize(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<
 }
 
 /// Signs the PSBTs that include the signer's key and drops the others.
-pub fn continue_sign(contract: &UnsignedContract, secret: &[u8; 32], metas: &[PsbtMetadata]) -> Result<Vec<PsbtMetadata>> {
+pub fn continue_sign(
+    contract: &UnsignedContract,
+    secret: &[u8; 32],
+    metas: &[PsbtMetadata],
+) -> Result<Vec<PsbtMetadata>> {
     let (_, me) = xonly_of(secret)?;
     let parsed = validate(contract, metas)?;
     let mut out = Vec::new();
@@ -340,7 +436,10 @@ pub fn continue_sign(contract: &UnsignedContract, secret: &[u8; 32], metas: &[Ps
 pub fn finalize(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<Transaction> {
     let parsed = validate(contract, metas)?;
     if parsed.len() != 1 {
-        bail!("{} spending paths are still open; more signatures are needed", parsed.len());
+        bail!(
+            "{} spending paths are still open; more signatures are needed",
+            parsed.len()
+        );
     }
     let (psbt, keys) = parsed.into_iter().next().unwrap();
     let mut tx = psbt.unsigned_tx.clone();
@@ -350,7 +449,10 @@ pub fn finalize(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<T
         let mut w = Witness::new();
         // The script checks keys in order, so the first key's signature is on top.
         for k in keys.iter().rev() {
-            let sig = input.tap_script_sigs.get(&(*k, leaf)).ok_or_else(|| anyhow!("missing signature from {k}"))?;
+            let sig = input
+                .tap_script_sigs
+                .get(&(*k, leaf))
+                .ok_or_else(|| anyhow!("missing signature from {k}"))?;
             w.push(sig.to_vec());
         }
         w.push(script.as_bytes());
@@ -359,16 +461,29 @@ pub fn finalize(contract: &UnsignedContract, metas: &[PsbtMetadata]) -> Result<T
     }
     // Self-check every signature before handing the transaction out.
     let secp = Secp256k1::verification_only();
-    let prevouts: Vec<TxOut> = psbt.inputs.iter().map(|i| i.witness_utxo.clone().unwrap()).collect();
+    let prevouts: Vec<TxOut> = psbt
+        .inputs
+        .iter()
+        .map(|i| i.witness_utxo.clone().unwrap())
+        .collect();
     let mut cache = SighashCache::new(&psbt.unsigned_tx);
     for (i, input) in psbt.inputs.iter().enumerate() {
         let (_, (script, ver)) = input.tap_scripts.iter().next().unwrap();
         let leaf = TapLeafHash::from_script(script, *ver);
-        let hash = cache.taproot_script_spend_signature_hash(i, &Prevouts::All(&prevouts), leaf, TapSighashType::Default)?;
+        let hash = cache.taproot_script_spend_signature_hash(
+            i,
+            &Prevouts::All(&prevouts),
+            leaf,
+            TapSighashType::Default,
+        )?;
         for k in &keys {
             let sig = &input.tap_script_sigs[&(*k, leaf)];
-            secp.verify_schnorr(&sig.signature, &Message::from_digest(hash.to_byte_array()), k)
-                .map_err(|_| anyhow!("invalid signature from {k}"))?;
+            secp.verify_schnorr(
+                &sig.signature,
+                &Message::from_digest(hash.to_byte_array()),
+                k,
+            )
+            .map_err(|_| anyhow!("invalid signature from {k}"))?;
         }
     }
     Ok(tx)

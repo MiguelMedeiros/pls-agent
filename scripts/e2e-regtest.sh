@@ -104,12 +104,12 @@ if [ -d compat/node_modules ]; then
   nsec() { python3 -c "import json;print(json.load(open('$W/$1/identity.json'))['nsec'])"; }
   as alice collateral deposit "$W/c1.json" --amount 150000 --confirm >/dev/null; mine 1
   as bob spend start "$W/bob-c1.json" --rest-to "$(addr bob)" --fee-rate 2 --out "$W/a.json" --no-publish --confirm >/dev/null
-  TX=$(node compat/psbt.mjs sign "$W/c1.json" "$(nsec alice)" "$W/a.json" "$W/a2.json")
+  TX=$(npx --prefix compat tsx compat/psbt.ts sign "$W/c1.json" "$(nsec alice)" "$W/a.json" "$W/a2.json")
   TXID=$(curl -s -X POST --data "$TX" "$PLS_ESPLORA/tx")
   check "${#TXID}" 64 "CLI-started spend, finished by the web app's code, is accepted"
   mine 1
   as bob collateral deposit "$W/bob-c1.json" --amount 150000 --confirm >/dev/null; mine 1
-  node compat/psbt.mjs start "$W/c1.json" "$(nsec alice)" "$PLS_ESPLORA" "$(addr alice)" 500 "$W/b.json" >/dev/null
+  npx --prefix compat tsx compat/psbt.ts start "$W/c1.json" "$(nsec alice)" "$PLS_ESPLORA" "$(addr alice)" 500 "$W/b.json" >/dev/null
   check "$(as bob spend sign "$W/bob-c1.json" --file "$W/b.json" --no-publish --confirm | field "['broadcast']")" True "web-started spend, finished by the CLI, is accepted"
   mine 1
 fi

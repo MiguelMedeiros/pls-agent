@@ -1,0 +1,72 @@
+# CLI & Workflow Guide
+
+Install `pls` from source:
+
+```bash
+cargo install --path crates/pls-cli
+```
+
+Every command accepts `--json` and prints a single structured JSON object (`{"ok": false, "error": "..."}` on error) so AI agents can drive the entire contract lifecycle reliably.
+
+- Keys live in `~/.pls/identity.json` (override with `$PLS_HOME` or `$PLS_NSEC`).
+- Relays default to public Nostr relays compatible with the PLS web app (override with `--relay` or `$PLS_RELAYS`).
+- Commands that move funds **only show a preview** unless `--confirm` is passed.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `pls keys new` / `import` / `show` | Create a 12-word key (NIP-06), import from stdin, or display your `npub` |
+| `pls keys backup --reveal` | Print secret recovery words (run by the human directly in their terminal) |
+| `pls doc hash <file>` | Compute SHA-256 of a contract document |
+| `pls contract new ... --out c.json` | Build an unsigned contract file offline |
+| `pls contract sign c.json` | Add your Schnorr signature |
+| `pls contract verify c.json --document f` | Verify multisig address, document hash, and signatures |
+| `pls contract address ...` | Compute the Taproot collateral address for given parties and quorum |
+| `pls contract request ...` | Publish an encrypted contract request on Nostr |
+| `pls contract approve --event <id> --document f` | Sign and send your approval to all parties |
+| `pls contract fetch --event <id> --document f [--wait S]` | Fetch request and signatures (`--out` saves once complete) |
+| `pls wallet address` / `balance` / `send` | Personal Taproot wallet derived from your PLS key |
+| `pls collateral status c.json` / `deposit c.json --amount N` | Inspect or deposit contract collateral |
+| `pls spend start c.json --pay ADDR:SATS --rest-to ADDR` | Propose and sign a settlement or dispute payout |
+| `pls spend list` / `sign` / `broadcast` | List proposals, co-sign, and broadcast completed PSBTs |
+| `pls wot rate` / `show` | Publish and inspect Web of Trust reputation ratings |
+| `pls msg send` / `inbox [--new --wait S]` | Encrypted NIP-04 DMs with byte-exact file attachments |
+| `pls market post` / `list` / `close` | NIP-99 marketplace offers, requests, and arbitrator listings |
+
+## Example: 2 clients + 1 referee
+
+All parties must hold the exact byte-identical `deal.txt` file:
+
+```bash
+# 1. Maker publishes the request
+pls --json contract request \
+  --document deal.txt \
+  --client npub1alice... \
+  --client npub1bob... \
+  --arbitrator npub1arb... \
+  --quorum 1
+
+# 2. Every party approves
+pls --json contract approve --event <event_id> --document deal.txt
+
+# 3. Save the completed contract file
+pls --json contract fetch --event <event_id> --document deal.txt --out contract.json --wait 120
+```
+
+## Website (`site/`)
+
+Run locally in dev mode:
+
+```bash
+cd site
+npm install
+npm run dev
+```
+
+Deploy with Docker:
+
+```bash
+cd site
+docker compose up -d --build
+```

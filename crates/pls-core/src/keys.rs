@@ -50,7 +50,8 @@ pub fn tweak_contract_pubkey(file_hash_hex: &str, pubkey_hex: &str) -> Result<St
     let secp = Secp256k1::verification_only();
     let key = xonly(pubkey_hex)?;
     let tweak_bytes: [u8; 32] = decode_hex32(file_hash_hex).context("file hash")?;
-    let tweak = Scalar::from_be_bytes(tweak_bytes).map_err(|_| anyhow!("file hash out of range"))?;
+    let tweak =
+        Scalar::from_be_bytes(tweak_bytes).map_err(|_| anyhow!("file hash out of range"))?;
     let (tweaked, parity) = key
         .add_tweak(&secp, &tweak)
         .map_err(|e| anyhow!("cannot tweak public key: {e}"))?;

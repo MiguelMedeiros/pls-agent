@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  compat:
+    name: Web App Interop (TypeScript)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: compat/package-lock.json
+      - name: Install compat dependencies
+        working-directory: compat
+        run: npm ci --ignore-scripts
+      - name: Typecheck compat scripts
+        working-directory: compat
+        run: npm run typecheck
+      - name: Cross-check Rust vectors against JS libraries
+        run: |
+          mkdir -p /tmp/pls-compat /tmp/pls-vectors
+          npx --prefix compat tsx compat/make-fixtures.ts /tmp/pls-compat
+          SEC=$(python3 -c "import json; print(json.load(open('/tmp/pls-compat/keys.json'))['secrets']['alice'])")
+          cargo run -p pls-core --example compat_vectors -- /tmp/pls-compat/contract.json /tmp/pls-vectors
+          npx --prefix compat tsx compat/check.ts \
+            /tmp/pls-compat/contract.json \
+            /tmp/pls-vectors/tweaks.json \
+            /tmp/pls-compat/request.json \
+            "$SEC"
+
+  site:
+    name: Site (TypeScript, Next.js & Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+      - name: Typecheck site
+        working-directory: site
+        run: npm run typecheck
+      - name: Build Next.js standalone
+        working-directory: site
+        run: npm run build
+      - name: Verify Docker image build
+        working-directory: site
+        run: docker build -t pls-agent-site:ci .

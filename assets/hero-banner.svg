@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+  <rect width="1200" height="420" rx="28" fill="#fbf8f1"/>
+  <rect x="6" y="6" width="1188" height="408" rx="24" fill="none" stroke="#141414" stroke-width="4"/>
+
+  <!-- Top bar -->
+  <g transform="translate(56, 44)">
+    <rect x="0" y="2" width="76" height="42" rx="12" fill="#141414"/>
+    <rect x="-4" y="-2" width="76" height="42" rx="12" fill="#ff5a1f" stroke="#141414" stroke-width="3"/>
+    <text x="34" y="26" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="20" fill="#ffffff">PLS</text>
+    <text x="86" y="28" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="24" fill="#141414">Agent</text>
+
+    <rect x="854" y="4" width="234" height="36" rx="18" fill="#141414"/>
+    <rect x="850" y="0" width="234" height="36" rx="18" fill="#cde6ff" stroke="#141414" stroke-width="2.5"/>
+    <text x="967" y="23" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="700" font-size="13" fill="#141414">0% MIDDLEMAN FEES</text>
+  </g>
+
+  <!-- Center Headline -->
+  <g transform="translate(56, 152)">
+    <text x="0" y="46" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="64" letter-spacing="-2" fill="#141414">You chat.</text>
+
+    <g transform="translate(302, -6) rotate(-0.8)">
+      <rect x="6" y="6" width="564" height="78" rx="18" fill="#141414"/>
+      <rect x="0" y="0" width="564" height="78" rx="18" fill="#ffe478" stroke="#141414" stroke-width="3.5"/>
+      <text x="282" y="54" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="60" letter-spacing="-2" fill="#141414">Your AI protects.</text>
+    </g>
+
+    <text x="0" y="108" font-family="system-ui, -apple-system, sans-serif" font-weight="500" font-size="23" fill="#52504b">Scam-proof Bitcoin contracts for humans and AI agents on the Private Law Society protocol.</text>
+  </g>
+
+  <!-- Bottom 4 Bento Pills -->
+  <g transform="translate(56, 314)">
+    <g transform="translate(0, 0)">
+      <rect x="4" y="4" width="252" height="54" rx="14" fill="#141414"/>
+      <rect x="0" y="0" width="252" height="54" rx="14" fill="#a8f5cd" stroke="#141414" stroke-width="2.5"/>
+      <text x="126" y="33" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="700" font-size="14" fill="#141414">Asks Before Paying</text>
+    </g>
+    <g transform="translate(274, 0)">
+      <rect x="4" y="4" width="252" height="54" rx="14" fill="#141414"/>
+      <rect x="0" y="0" width="252" height="54" rx="14" fill="#ffffff" stroke="#141414" stroke-width="2.5"/>
+      <text x="126" y="33" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="700" font-size="14" fill="#141414">Taproot Multisig Safe</text>
+    </g>
+    <g transform="translate(548, 0)">
+      <rect x="4" y="4" width="252" height="54" rx="14" fill="#141414"/>
+      <rect x="0" y="0" width="252" height="54" rx="14" fill="#ffd1dc" stroke="#141414" stroke-width="2.5"/>
+      <text x="126" y="33" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="700" font-size="14" fill="#141414">Referee Dispute Guard</text>
+    </g>
+    <g transform="translate(822, 0)">
+      <rect x="4" y="4" width="266" height="54" rx="14" fill="#141414"/>
+      <rect x="0" y="0" width="266" height="54" rx="14" fill="#141414" stroke="#141414" stroke-width="2.5"/>
+      <text x="133" y="33" text-anchor="middle" font-family="ui-monospace, monospace" font-weight="700" font-size="14" fill="#ffe478">Human &amp; AI Interop</text>
+    </g>
+  </g>
+</svg>

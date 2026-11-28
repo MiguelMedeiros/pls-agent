@@ -4,7 +4,8 @@
   "type": "module",
   "description": "Checks the Rust CLI against the libraries the pls-bjp web app uses",
   "scripts": {
-    "check": "node check.mjs"
+    "check": "tsx check.ts",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "bitcoinjs-lib": "6.1.4",
@@ -13,5 +14,10 @@
     "pls-bitcoin-lib": "0.4.1",
     "tiny-secp256k1": "2.2.3",
     "zod": "3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
   }
 }

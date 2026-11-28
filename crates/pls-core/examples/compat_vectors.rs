@@ -16,12 +16,24 @@ fn main() -> anyhow::Result<()> {
 
     let mut tweaks = BTreeMap::new();
     for party in contract.body.signers() {
-        tweaks.insert(party.clone(), tweak_contract_pubkey(&contract.body.document.file_hash, &party)?);
+        tweaks.insert(
+            party.clone(),
+            tweak_contract_pubkey(&contract.body.document.file_hash, &party)?,
+        );
     }
-    std::fs::write(dir.join("tweaks.json"), serde_json::to_string_pretty(&tweaks)?)?;
+    std::fs::write(
+        dir.join("tweaks.json"),
+        serde_json::to_string_pretty(&tweaks)?,
+    )?;
 
     let event = build_request(&contract.body)?;
-    std::fs::write(dir.join("request.json"), serde_json::to_string_pretty(&event)?)?;
-    println!("digest {}", pls_core::keys::encode_hex(&contract.body.digest()?));
+    std::fs::write(
+        dir.join("request.json"),
+        serde_json::to_string_pretty(&event)?,
+    )?;
+    println!(
+        "digest {}",
+        pls_core::keys::encode_hex(&contract.body.digest()?)
+    );
     Ok(())
 }

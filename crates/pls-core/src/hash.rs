@@ -55,8 +55,7 @@ fn write_value(value: &Value, out: &mut String) -> Result<()> {
             write_object(entries, out)?;
         }
         Value::Object(map) => {
-            let entries: Vec<(String, &Value)> =
-                map.iter().map(|(k, v)| (k.clone(), v)).collect();
+            let entries: Vec<(String, &Value)> = map.iter().map(|(k, v)| (k.clone(), v)).collect();
             write_object(entries, out)?;
         }
     }
