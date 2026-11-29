@@ -1,23 +1,42 @@
 # CLI & Workflow Guide
 
-Install `pls` from source:
+Install `pls` with the prebuilt binary installer (macOS & Linux, verifies SHA-256, falls back to Cargo):
+
+```bash
+curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
+```
+
+Or build directly from source:
 
 ```bash
 cargo install --path crates/pls-cli
 ```
 
-Every command accepts `--json` and prints a single structured JSON object (`{"ok": false, "error": "..."}` on error) so AI agents can drive the entire contract lifecycle reliably.
+Every command accepts `--json` and prints a single structured JSON object (`{"ok": false, "error": "..."}` with exit code 1 on error) so AI agents can drive the entire contract lifecycle reliably.
 
-- Keys live in `~/.pls/identity.json` (override with `$PLS_HOME` or `$PLS_NSEC`).
-- Relays default to public Nostr relays compatible with the PLS web app (override with `--relay` or `$PLS_RELAYS`).
+- Keys live in `~/.pls/identity.json` (override with `--home <DIR>`, `$PLS_HOME`, or `$PLS_NSEC`).
+- Relays default to open Nostr relays compatible with the PLS web app (override with `--relay` or `$PLS_RELAYS`).
+- Block explorer queries automatically fall back across public Esplora endpoints (`blockstream.info`, `mempool.space`, `mutinynet.com`; override with `--esplora` or `$PLS_ESPLORA`).
 - Commands that move funds **only show a preview** unless `--confirm` is passed.
+
+## Solo Practice Walkthrough (`pls demo`)
+
+Testing by yourself with no counterparty or test coins yet? Run:
+
+```bash
+pls demo              # live over Nostr relays + testnet explorer (~15s)
+pls demo --offline    # purely local (<1s)
+```
+
+`pls demo` creates two throwaway practice personas (`ana` and `leo` in `~/.pls/demo/`), signs a 2-of-3 Taproot contract with your key, generates a live `join_url` for the PLS web app, and verifies all three 2-of-3 Taproot spending paths (settlement, refund, and arbitrator split).
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `pls keys new` / `import` / `show` | Create a 12-word key (NIP-06), import from stdin, or display your `npub` |
-| `pls keys backup --reveal` | Print secret recovery words (run by the human directly in their terminal) |
+| `pls demo [--offline]` | Run a complete 3-party practice deal (You, Ana, and Leo) in seconds |
+| `pls keys init` / `new` / `import` / `show` | Load or create a 12-word key (NIP-06), import from stdin, or display your `npub` |
+| `pls keys backup --reveal` | Print secret recovery words and `nsec` (run by the human directly in their terminal) |
 | `pls doc hash <file>` | Compute SHA-256 of a contract document |
 | `pls contract new ... --out c.json` | Build an unsigned contract file offline |
 | `pls contract sign c.json` | Add your Schnorr signature |
@@ -26,12 +45,12 @@ Every command accepts `--json` and prints a single structured JSON object (`{"ok
 | `pls contract request ...` | Publish an encrypted contract request on Nostr |
 | `pls contract approve --event <id> --document f` | Sign and send your approval to all parties |
 | `pls contract fetch --event <id> --document f [--wait S]` | Fetch request and signatures (`--out` saves once complete) |
-| `pls wallet address` / `balance` / `send` | Personal Taproot wallet derived from your PLS key |
+| `pls wallet address` / `balance` / `send` | Personal Taproot wallet derived from your PLS key (`bitcoin_testnet`, `bitcoin_signet`, `bitcoin`) |
 | `pls collateral status c.json` / `deposit c.json --amount N` | Inspect or deposit contract collateral |
 | `pls spend start c.json --pay ADDR:SATS --rest-to ADDR` | Propose and sign a settlement or dispute payout |
-| `pls spend start` / `sign` `--max-fee-percent N` | Fee limit as a share of the collateral (default 10). A spend above it is refused, because money with no output goes to miners |
+| `pls spend start` / `sign` `--max-fee-percent N` | Fee limit as a share of the collateral (default 10; minimum 1 sat/vB enforced) |
 | `pls spend list` / `sign` / `broadcast` | List proposals, co-sign, and broadcast completed PSBTs |
-| `pls wot rate` / `show` | Publish and inspect Web of Trust reputation ratings |
+| `pls wot rate` / `show [--to] <npub>` | Publish and inspect Web of Trust reputation ratings |
 | `pls msg send` / `inbox [--new --wait S]` | Encrypted NIP-04 DMs with byte-exact file attachments |
 | `pls market post` / `list` / `close` | NIP-99 marketplace offers, requests, and arbitrator listings |
 

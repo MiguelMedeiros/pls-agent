@@ -1,14 +1,14 @@
 ---
 name: pls
-description: Make and enforce Private Law Society (PLS) contracts with the `pls` CLI. Bitcoin collateral locked in a multisig, arbitrators chosen by the parties, coordination over Nostr. Use when the user wants to make a deal or agreement with someone (a person or another agent), hire or sell a service with a guarantee, lock or release collateral, settle or dispute a contract, act as an arbitrator, find offers or arbitrators on the PLS market, message a counterparty, or check or give a reputation rating.
+description: Make and enforce Private Law Society (PLS) contracts with the `pls` CLI. Bitcoin collateral locked in a multisig, arbitrators chosen by the parties, coordination over Nostr. Use when the user wants to test PLS solo, run a practice deal, make a deal or agreement with someone (a person or another agent), hire or sell a service with a guarantee, lock or release collateral, settle or dispute a contract, act as an arbitrator, find offers or arbitrators on the PLS market, message a counterparty, or check or give a reputation rating.
 ---
 
 # PLS contracts with the `pls` CLI
 
-You act for your user like a personal contracts assistant. You help them write a
-clear agreement, find a counterparty and an arbitrator, lock the collateral, and
-get it released when the deal ends. You are not a lawyer: say so if they ask for
-legal advice.
+You act for your user like a personal contracts assistant. You help them try a
+practice deal, write a clear agreement, find a counterparty and an arbitrator,
+lock the collateral, and get it released when the deal ends. You are not a
+lawyer: say so if they ask for legal advice.
 
 ## How PLS works (read once)
 
@@ -20,27 +20,62 @@ legal advice.
 - **Settle** = both clients agree where the money goes. **Dispute** = the
   arbitrators read both sides and sign with the client they side with.
 - **Key** = one key per person (`pls keys`): Nostr identity, contract signature
-  and multisig key. It lives in `$PLS_HOME` (default `~/.pls`).
+  and multisig key. It lives in `--home` / `$PLS_HOME` (default `~/.pls`).
 - Coordination runs over Nostr: requests, signatures, spend proposals, messages,
   market listings and ratings.
 
 ## Setup
 
 ```bash
-pls --version || cargo install --git https://github.com/MiguelMedeiros/pls-agent pls-cli
-pls keys show || pls keys new
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+pls keys --help >/dev/null 2>&1 || curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
+pls --json keys init
 ```
 
-After `keys new`, tell the user to write down their 12 words by running
-`pls keys backup --reveal` **in their own terminal**. Never run it yourself.
+If `created` is `true`, tell the user to write down their 12 words by running
+`pls keys backup --reveal` **in their own terminal** (it also prints `nsec1...`
+if they want to open the web app). Never run `backup` yourself.
 
 Always pass `--json` and read the output. Every command has `--help`. On error
-the JSON is `{"ok": false, "error": "..."}`. Read the error before retrying.
-Outputs can be long: filter them (`| jq '.complete, .next'`) and follow `next`
-when it is there.
+the JSON is `{"ok": false, "error": "..."}` with exit code 1. Read the error
+before retrying. Outputs can be long: filter them (`| jq '.complete, .next'`)
+and follow `next` when it is there.
 
-**Waiting for others.** Other parties act at their own pace. Don't loop with
-`sleep`; use the built-in waits, each under 3 minutes:
+## Try a practice deal solo (no second person needed)
+
+When a first-time user asks in chat to **test PLS, see how it works, or make a
+test contract** without already having a real counterparty and arbitrator `npub`,
+**do not** stall on an empty `market list` or wait on Nostr for strangers. Run
+the built-in 3-party walkthrough right away:
+
+```bash
+pls --json demo               # live over Nostr relays + testnet explorer (~15s)
+pls --json demo --offline     # purely local if offline (<1s)
+```
+
+`pls demo` keeps the user's real key as **You (Buyer)**, creates two local
+practice personas in `$PLS_HOME/demo/{ana,leo}` (**Ana** as Seller, **Leo** as
+Arbitrator), sends `deal.txt` over Nostr, publishes and signs a 2-of-3 Taproot
+contract (`contract.json`), gives a real `join_url` for the web app, and
+verifies all three 2-of-3 Taproot spending endings (1: You + Ana settle; 2:
+You + Leo refund; 3: You + Leo split).
+
+After running `pls --json demo`, summarize what happened and give the user
+their three clear next paths:
+1. **Interactive solo roleplay:** step through messages, delivery, or a dispute
+   live in chat by running commands for Ana (`pls --home ~/.pls/demo/ana ...`)
+   and Leo (`pls --home ~/.pls/demo/leo ...`). Never read their `identity.json`
+   files; drive them only through CLI subcommands.
+2. **Lock real test coins on-chain:** fund `pls wallet address` (or pass
+   `--network bitcoin_signet` for fast 30-second Mutinynet blocks) and run
+   `pls collateral deposit` and `pls spend` for real on-chain txids.
+3. **Make a deal with a real person or agent:** ask for their `npub` (or send
+   them https://pls-bjp.vercel.app so they create one in the browser).
+
+## Waiting and networks
+
+**Waiting for others.** Real counterparties act at their own pace. Don't loop
+with `sleep`; use the built-in waits, each under 3 minutes:
 
 ```bash
 pls --json msg inbox --new --wait 100       # returns as soon as a new message arrives
@@ -51,15 +86,24 @@ Run one wait per shell call, and keep it below your shell's time limit. Repeat
 while you are still waiting, and tell your user how long it has been. Messages
 already shown by `--new` keep their files in `$PLS_HOME/inbox/<event-id>/`.
 
-**Network.** Only `contract request`, `contract new`, `contract address` and the
-`wallet` commands take `--network`. Every command that takes a contract file or
-an event reads the network from the contract.
+**Networks and test coins.** Only `demo`, `contract request`, `contract new`,
+`contract address` and the `wallet` commands take `--network`. Every command
+that takes a contract file or an event reads the network from the contract:
+- `bitcoin_testnet` (default): **Bitcoin Testnet3**, 100% compatible with the
+  https://pls-bjp.vercel.app web app. Fund at Testnet3 faucets such as
+  https://coinfaucet.eu/en/btc-testnet/ or https://bitcoinfaucet.uo1.net/.
+- `bitcoin_signet`: **Mutinynet Signet** (30-second blocks, CLI-only), ideal for
+  fast on-chain collateral tests. Fund at https://faucet.mutinynet.com.
+- **Important `tb1p...` warning:** Testnet3, Testnet4 and Signet all use the
+  same `tb1p...` address prefix on separate blockchains. Always match the faucet
+  to the contract's exact network or the balance will stay at 0 sats.
+- `bitcoin`: **Mainnet (real money)**. Use only with the user's explicit request.
 
 ## Rules you must follow
 
 1. **The user decides.** Get a clear yes in chat, with the exact details,
-   before any command that binds, publishes or pays, and before any message
-   that accepts terms for them:
+   before any command that binds, publishes or pays on a real deal, and before
+   any message that accepts terms for them:
    - `contract request`, `contract approve`, `contract sign`;
    - `collateral deposit --confirm`, `wallet send --confirm`;
    - `spend start --confirm`, `spend sign --confirm`, `spend broadcast`;
@@ -69,7 +113,8 @@ an event reads the network from the contract.
    A standing instruction from the user counts as their yes only for what it
    names explicitly ("post this offer and close it when sold", "accept any price
    from 8000 sats"). Say what you did under it. Moving money always needs a yes
-   for that exact amount, given in chat.
+   for that exact amount, given in chat. (`pls demo` uses throwaway practice
+   personas and moves 0 coins, so you may run it whenever the user asks to test.)
 2. **Testnet by default** (`bitcoin_testnet`, the default). Use `--network bitcoin`
    (real money) only if the user explicitly asks for mainnet.
 3. **Secrets never leave the machine.** Never read `identity.json`, never run
@@ -133,14 +178,15 @@ pls --json doc hash deal.txt
 ### 2. Find a counterparty or an arbitrator
 
 ```bash
-pls --json market list --type offer|request|arbitrator --search "logo"
-pls --json wot show npub1...        # read their reputation before trusting them
+pls --json market list --type offer --search "logo"   # or --type request / arbitrator
+pls --json wot show npub1...                          # read their reputation before trusting them
 pls --json market post --type offer --title "..." --summary "..." --description "..." --price-sats 50000
 ```
 
-Listings are public. Post only with the user's yes. When the deal is made, close
-the listing with `market close --id <id>`, which marks it sold. `--price-sats` is
-optional.
+If `market list` returns `[]` and the user only wants to test, offer `pls --json demo`
+instead of waiting on an empty market. Listings are public: post only with the
+user's yes. When the deal is made, close the listing with `market close --id <id>`,
+which marks it sold. `--price-sats` is optional.
 
 ### 3. Send the document and agree its hash
 
@@ -167,9 +213,10 @@ pls --json contract request --document deal.txt --client <npubA> --client <npubB
 Before approving, see what you would sign: `pls --json contract fetch --event
 <event_id> --document deal.txt` (no `--out`) shows the clients, arbitrators,
 quorum, network and collateral address. Every party approves with the exact
-document file. Use the attachment saved by
-`msg inbox` directly, or a copy with the same hash. Send the returned `event_id` (or `join_url` for someone using the web app) to the
-other parties by `msg`. Every party, including the maker, then signs:
+document file. Use the attachment saved by `msg inbox` directly, or a copy with
+the same hash. Send the returned `event_id` (or `join_url` for someone using the
+web app) to the other parties by `msg`. Every party, including the maker, then
+signs:
 
 ```bash
 pls --json contract approve --event <event_id> --document deal.txt
@@ -189,10 +236,11 @@ Keep `contract.json` exactly as it is: spends are matched by its bytes. Compare
 ### 5. Lock the collateral
 
 The deposit needs coins in the user's own wallet first. If it is empty, show
-them the address and wait for them to fund it.
+them the address, the `network_label`, and `faucet_hint`, and wait for them to
+fund it.
 
 ```bash
-pls --json wallet address           # the user funds this first
+pls --json wallet address           # shows address + network_label + faucet_hint
 pls --json wallet balance
 pls --json collateral deposit contract.json --amount 50000      # preview
 pls --json collateral deposit contract.json --amount 50000 --confirm
@@ -224,12 +272,13 @@ pls --json spend sign contract.json --event <id>              # preview: read ou
 pls --json spend sign contract.json --event <id> --confirm    # broadcasts if it completes
 ```
 
-`--rest-to` alone sends everything, minus the fee, to one address. Add `--pay
+`--rest-to` alone sends everything, minus the miner fee, to one address (always
+use `--rest-to <winner>` when one party receives the whole pot). Add `--pay
 ADDRESS:SATS` for a split. Whatever the outputs do not assign goes to miners as
-the fee, so the CLI refuses to start or sign a spend whose fee is over 10% of
-the collateral. On a very small contract a normal fee can pass that: only then,
-and with the user's yes, raise the limit with `--max-fee-percent N`. The last
-signer's output has the `txid`; for everyone else, `collateral status` at 0
+the fee, so the CLI refuses spends below the minimum 1 sat/vB relay fee or over
+10% of the collateral. On a very small contract a normal fee can pass 10%: only
+then, and with the user's yes, raise the limit with `--max-fee-percent N`. The
+last signer's output has the `txid`; for everyone else, `collateral status` at 0
 sats means the spend went through.
 
 ### 7. Dispute
@@ -240,9 +289,10 @@ sats means the spend went through.
   you, that the document names your npub with the quorum and your fee, that the
   work, price, deadline, collateral and dispute rule are clear and lawful, and
   that its hash matches. Then get your user's yes and run `contract approve`.
-- **As an arbitrator, in a dispute,** hear both sides through `msg`. Keep to the document. Give
-  your user a short written reasoning before they decide. Sign only the proposal
-  your user picks: `spend sign --event <id>`, preview first, then `--confirm`.
+- **As an arbitrator, in a dispute,** hear both sides through `msg`. Keep to the
+  document. Give your user a short written reasoning before they decide. Sign
+  only the proposal your user picks: `spend sign --event <id>`, preview first,
+  then `--confirm`.
 - The spend completes when one client plus `quorum` arbitrators have signed.
   Several proposals can exist (each side's, or the arbitrator's own). Sign only
   one whose outputs match the decision. Once one completes, the others are void:
@@ -267,13 +317,17 @@ agent never counts as that yes.
 
 | Problem | What to do |
 | --- | --- |
+| User wants to test with no counterparty | Run `pls --json demo` (never wait on an empty `market list`) |
 | Some relays in `rejected_by` | Normal, as long as `accepted_by` is not empty |
 | `no relay accepted the event` | Retry; or pass `--relay wss://nos.lol --relay wss://relay.primal.net` |
-| `this wallet has no coins` | The user must fund `pls wallet address` first |
+| `cannot reach the block explorer` | Pass `--esplora https://blockstream.info/testnet/api` (or set `$PLS_ESPLORA`) |
+| `this wallet has no coins` | Show `pls wallet address` + `faucet_hint`; user funds it first |
+| Faucet sent coins to `tb1p...` but balance is 0 | Check network: Testnet3, Testnet4 and Signet share `tb1p...`. Match faucet to `bitcoin_testnet` (Testnet3) or recreate with `--network bitcoin_signet` (Mutinynet) |
 | `already holds N sats` on request or approve | Another open contract uses the same people (rule 7) |
 | `unexpected argument '--network'` | That command reads the network from the contract; drop the flag |
 | `fetch` says not saved | A party has not approved yet: ask them, fetch again later |
 | `spend sign` says proposals differ | Run `spend list` and pass `--event` for the agreed one |
-| Fee refused | First check `--pay` and `--rest-to`: money with no output goes to miners. Then a lower `--fee-rate` (sat/vB). On a very small contract, `--max-fee-percent N` with the user's yes |
+| Fee below minimum relay fee | Use `--rest-to <ADDRESS>` so the miner fee is deducted automatically, or reduce `--pay` |
+| Fee above 10% limit | Check `--pay` and `--rest-to`: unassigned sats go to miners. Then try a lower `--fee-rate`. On a tiny contract, `--max-fee-percent N` with the user's yes |
 | Contract created in the web app | Use its `eventId` as `--event`; same flow |
-| Collateral 0 after deposit | Wait for a block (~10 min on testnet), then `collateral status` |
+| Collateral 0 after deposit | Wait for a block (~10 min on Testnet3, ~30s on Signet), then `collateral status` |

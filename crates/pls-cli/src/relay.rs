@@ -24,7 +24,7 @@ impl Relays {
                 eprintln!("warning: skipping relay {url}: {e}");
             }
         }
-        client.connect().and_wait(Duration::from_secs(8)).await;
+        client.connect().and_wait(Duration::from_secs(4)).await;
         Ok(Self { client })
     }
 

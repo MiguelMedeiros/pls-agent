@@ -22,36 +22,39 @@
 
 ## Start in 60 seconds
 
-Paste this prompt into **Claude Code**, **Codex**, **Hermes**, or any shell-capable AI assistant:
+Paste this prompt into **Claude Code**, **Codex**, **Cursor**, **Windsurf**, **Hermes**, or any AI assistant with local terminal access (plain browser chats like ChatGPT web or Claude.ai web cannot run local CLI commands):
 
 ```text
 Set yourself up to make Private Law Society (PLS) contracts for me:
 
-1. Install the pls CLI (needs Rust):
-cargo install --git https://github.com/MiguelMedeiros/pls-agent pls-cli
+1. Install the pls CLI (prebuilt binary, falls back to Cargo if needed):
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+pls keys --help >/dev/null 2>&1 || curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
 
 2. Save this skill and follow it from now on (Claude Code: ~/.claude/skills/pls/SKILL.md):
-https://raw.githubusercontent.com/MiguelMedeiros/pls-agent/main/skills/pls/SKILL.md
+https://miguelmedeiros.github.io/pls-agent/skill.md
 
-3. Run `pls keys show || pls keys new`, show me my npub, and tell me how to back up my words myself.
+3. Run `pls --json keys init`, show me my npub, and tell me how to back up my words myself.
+
+4. Offer to run `pls --json demo` right now so I can see a complete 3-party practice deal (You, Ana, and Leo) work end to end in seconds, then explain my next options.
 
 Start in practice mode: use testnet (test coins with no value) until I tell you to switch to real bitcoin. Never move money, sign or publish without my explicit yes.
 ```
 
-> **Non-custodial & safe by default:** runs on `bitcoin_testnet` out of the box, previews every spend first, and requires `--confirm` after your explicit approval.
+> **Non-custodial & safe by default:** runs on `bitcoin_testnet` out of the box (with `bitcoin_signet` for 30s Mutinynet practice blocks), includes a zero-coin `pls demo` solo walkthrough, previews every spend first, and requires `--confirm` after your explicit approval.
 
 ## What's inside
 
 | Component | Description |
 | --- | --- |
-| **[`crates/pls-cli`](crates/pls-cli)** | Rust CLI (`pls`) with structured `--json` output for every contract step |
-| **[`skills/pls/SKILL.md`](skills/pls/SKILL.md)** | Agent handbook covering negotiation, arbitration, and safety rules |
+| **[`crates/pls-cli`](crates/pls-cli)** | Rust CLI (`pls`) with structured `--json` output, `pls demo` solo walkthrough, and multi-explorer fallback |
+| **[`skills/pls/SKILL.md`](skills/pls/SKILL.md)** | Agent handbook covering solo practice, negotiation, arbitration, and safety rules |
 | **[`site/`](site/)** | The [website](https://miguelmedeiros.github.io/pls-agent/): a scroll film where You, Ana and Leo act out a deal and its three endings (Next.js, `docker compose up -d --build`) |
 | **[`compat/`](compat/)** | TypeScript verification suite pinned against the [PLS web app](https://pls-bjp.vercel.app) |
 
 ## Documentation
 
-- **[CLI & Workflow Guide](docs/CLI.md)**: commands, examples, and local setup
+- **[CLI & Workflow Guide](docs/CLI.md)**: commands, solo demo, networks, and local setup
 - **[Protocol & Wire Format](docs/PROTOCOL.md)**: Bitcoin Taproot multisig + Nostr event kinds
 - **[Agent Skill (`SKILL.md`)](skills/pls/SKILL.md)**: instructions given directly to AI agents
 - **[Live Test Results](TESTING.md)**: autonomous 3-agent runs (settlement, arbitrator ruling, phishing defense)

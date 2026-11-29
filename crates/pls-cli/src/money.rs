@@ -26,7 +26,31 @@ use crate::relay::Relays;
 
 type Out = (Value, String);
 
-const NETWORK_HELP: &str = "bitcoin, bitcoin_testnet, or bitcoin_regtest (local tests only)";
+const NETWORK_HELP: &str =
+    "bitcoin_testnet (Testnet3, web-app compatible), bitcoin_signet (Mutinynet, 30s blocks), bitcoin (mainnet), or bitcoin_regtest";
+
+pub fn network_info(network: &str) -> (&'static str, Option<&'static str>) {
+    match network {
+        "bitcoin_testnet" => (
+            "Bitcoin Testnet3 (compatible with pls-bjp web app)",
+            Some(
+                "Send Bitcoin Testnet3 coins only (faucets: https://coinfaucet.eu/en/btc-testnet/ or https://bitcoinfaucet.uo1.net/). \
+                 Do NOT send Testnet4 or Signet coins here: they share the tb1p prefix, so coins from another test chain will stay at 0 sats. \
+                 For fast 30s CLI-only practice blocks, pass --network bitcoin_signet (faucet: https://faucet.mutinynet.com).",
+            ),
+        ),
+        "bitcoin_signet" => (
+            "Bitcoin Signet / Mutinynet (30s blocks, CLI-only)",
+            Some(
+                "Fund at https://faucet.mutinynet.com using this tb1p address (30s blocks). \
+                 Note: the pls-bjp web app uses bitcoin_testnet.",
+            ),
+        ),
+        "bitcoin" => ("Bitcoin Mainnet (real money)", None),
+        "bitcoin_regtest" => ("Bitcoin Regtest (local chain)", None),
+        _ => ("Custom network", None),
+    }
+}
 
 #[derive(Subcommand)]
 pub enum WalletCmd {
@@ -153,7 +177,14 @@ pub enum WotCmd {
         text: String,
     },
     /// Ratings others gave this person.
-    Show { who: String },
+    Show {
+        /// npub or hex of the person to check.
+        #[arg(required_unless_present = "to")]
+        who: Option<String>,
+        /// Same as positional <WHO>, matching `wot rate --to`.
+        #[arg(long, conflicts_with = "who")]
+        to: Option<String>,
+    },
 }
 
 // ---------- wallet ----------
@@ -164,18 +195,42 @@ pub async fn wallet(cmd: WalletCmd, esplora_url: Option<&str>) -> Result<Out> {
     match cmd {
         WalletCmd::Address { network } => {
             let a = wallet::address(&secret, &network)?.to_string();
-            Ok((json!({ "address": a, "network": network }), a))
+            let (label, hint) = network_info(&network);
+            let mut data = json!({
+                "address": a,
+                "network": network,
+                "network_label": label,
+            });
+            let mut text = format!("{a}\nnetwork: {label}");
+            if let Some(h) = hint {
+                data["faucet_hint"] = json!(h);
+                text.push_str(&format!("\n{h}"));
+            }
+            Ok((data, text))
         }
         WalletCmd::Balance { network } => {
             let a = wallet::address(&secret, &network)?.to_string();
             let b = Esplora::new(&network, esplora_url)?.balance(&a).await?;
-            Ok((
-                json!({ "address": a, "network": network, "confirmed_sats": b.confirmed, "unconfirmed_sats": b.unconfirmed, "utxos": b.utxos }),
-                format!(
-                    "{a}\nconfirmed: {} sats\nunconfirmed: {} sats",
-                    b.confirmed, b.unconfirmed
-                ),
-            ))
+            let (label, hint) = network_info(&network);
+            let mut data = json!({
+                "address": a,
+                "network": network,
+                "network_label": label,
+                "confirmed_sats": b.confirmed,
+                "unconfirmed_sats": b.unconfirmed,
+                "utxos": b.utxos,
+            });
+            let mut text = format!(
+                "{a}\nnetwork: {label}\nconfirmed: {} sats\nunconfirmed: {} sats",
+                b.confirmed, b.unconfirmed
+            );
+            if b.confirmed + b.unconfirmed == 0 {
+                if let Some(h) = hint {
+                    data["faucet_hint"] = json!(h);
+                    text.push_str(&format!("\n{h}"));
+                }
+            }
+            Ok((data, text))
         }
         WalletCmd::Send {
             to,
@@ -235,15 +290,14 @@ async fn send_from_wallet(
             format!("Preview of {what}: {} sats to {to}, fee {} sats. Nothing sent. Add --confirm to send.", signed.sent, signed.fee),
         ));
     }
-    let txid = esplora
+    let b = esplora
         .broadcast(&bitcoin::consensus::encode::serialize_hex(&signed.tx))
         .await?;
     Ok((
-        json!({ "sent": preview, "broadcast": true, "txid": txid, "explorer": esplora.tx_url(&txid) }),
+        json!({ "sent": preview, "broadcast": true, "txid": b.txid, "explorer": b.explorer_url }),
         format!(
-            "Sent {} sats to {to}. txid {txid}\n{}",
-            signed.sent,
-            esplora.tx_url(&txid)
+            "Sent {} sats to {to}. txid {}\n{}",
+            signed.sent, b.txid, b.explorer_url
         ),
     ))
 }
@@ -379,7 +433,7 @@ async fn proposals(relays: &Relays, lc: &LoadedContract) -> Result<Vec<Proposal>
             SingleLetterTag::from_char('h').unwrap(),
             lc.file_tag.clone(),
         );
-    let mut events = relays.fetch(filter, Duration::from_secs(10)).await?;
+    let mut events = relays.fetch(filter, Duration::from_secs(6)).await?;
     // Newest first; for the same proposal, the stored copy (1972) first, so its
     // id, the one `spend start` prints, is the one listed.
     events.sort_by_key(|e| {
@@ -663,14 +717,14 @@ pub async fn spend(cmd: SpendCmd, relay_urls: &[String], esplora_url: Option<&st
                 if after.complete {
                     let tx = spend::finalize(&lc.contract.body, &signed)?;
                     let esplora = Esplora::new(&lc.contract.body.collateral.network, esplora_url)?;
-                    let txid = esplora.broadcast(&bitcoin::consensus::encode::serialize_hex(&tx)).await?;
+                    let b = esplora.broadcast(&bitcoin::consensus::encode::serialize_hex(&tx)).await?;
                     // Publish the final set too, so anyone can re-broadcast.
                     if !no_publish {
                         let _ = publish_proposal(&relays, &id.keys, &lc, signed).await;
                     }
                     return Ok((
-                        json!({ "broadcast": true, "txid": txid, "explorer": esplora.tx_url(&txid), "spend": named(&after) }),
-                        format!("Collateral spent. txid {txid}\n{}\n{}", esplora.tx_url(&txid), summary_text(&after)),
+                        json!({ "broadcast": true, "txid": b.txid, "explorer": b.explorer_url, "spend": named(&after) }),
+                        format!("Collateral spent. txid {}\n{}\n{}", b.txid, b.explorer_url, summary_text(&after)),
                     ));
                 }
                 if no_publish {
@@ -715,12 +769,12 @@ pub async fn spend(cmd: SpendCmd, relay_urls: &[String], esplora_url: Option<&st
             };
             let tx = spend::finalize(&lc.contract.body, &metas)?;
             let esplora = Esplora::new(&lc.contract.body.collateral.network, esplora_url)?;
-            let txid = esplora
+            let b = esplora
                 .broadcast(&bitcoin::consensus::encode::serialize_hex(&tx))
                 .await?;
             Ok((
-                json!({ "txid": txid, "explorer": esplora.tx_url(&txid) }),
-                format!("Broadcast. txid {txid}"),
+                json!({ "txid": b.txid, "explorer": b.explorer_url }),
+                format!("Broadcast. txid {}", b.txid),
             ))
         }
     }
@@ -755,8 +809,9 @@ pub async fn wot(cmd: WotCmd, relay_urls: &[String]) -> Result<Out> {
                 ),
             ))
         }
-        WotCmd::Show { who } => {
-            let hex = normalize_pubkey(&who)?;
+        WotCmd::Show { who, to } => {
+            let target = who.or(to).expect("clap enforces who or --to");
+            let hex = normalize_pubkey(&target)?;
             let filter = Filter::new()
                 .kind(Kind::Custom(KIND_WOT_RATING))
                 .custom_tag(SingleLetterTag::from_char('l').unwrap(), WOT_LABEL)
@@ -765,7 +820,7 @@ pub async fn wot(cmd: WotCmd, relay_urls: &[String]) -> Result<Out> {
                     protocol::wot_d_tag(&hex),
                 );
             let relays = Relays::connect(relay_urls).await?;
-            let res = relays.fetch(filter, Duration::from_secs(10)).await;
+            let res = relays.fetch(filter, Duration::from_secs(6)).await;
             relays.close().await;
             let mut events = res?;
             events.sort_by_key(|e| std::cmp::Reverse(e.created_at));

@@ -463,4 +463,76 @@ mod spending {
             assert!(err.contains("--max-fee-percent must be"), "{bad}: {err}");
         }
     }
+
+    #[test]
+    fn refuses_zero_or_sub_relay_fee_when_rest_to_omitted() {
+        let mut s = setup(1, 1);
+        s.utxos[0].value = 13_500;
+        let a = wallet::address(&secret(&s.people[1]), "bitcoin_regtest").unwrap();
+        let zero_fee = Plan {
+            pay: vec![(a.clone(), 13_500)],
+            rest_to: None,
+            fee_rate: 1.0,
+            lock_time: None,
+            max_fee_percent: spend::DEFAULT_MAX_FEE_PERCENT,
+        };
+        let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &zero_fee)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("minimum network relay fee"), "{err}");
+        assert!(err.contains("--rest-to"), "{err}");
+
+        let tiny_fee = Plan {
+            pay: vec![(a, 13_490)],
+            rest_to: None,
+            fee_rate: 1.0,
+            lock_time: None,
+            max_fee_percent: spend::DEFAULT_MAX_FEE_PERCENT,
+        };
+        let err = spend::start(&s.contract, &secret(&s.people[0]), &s.utxos, &tiny_fee)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("minimum network relay fee"), "{err}");
+    }
+
+    #[test]
+    fn signet_network_addresses_and_spends_work() {
+        let people: Vec<Keys> = (0..3).map(|_| Keys::generate()).collect();
+        let hex: Vec<String> = people.iter().map(|k| k.public_key().to_hex()).collect();
+        let contract = UnsignedContract::new(NewContract {
+            file_hash: encode_hex(&[9u8; 32]),
+            clients: hex[..2].to_vec(),
+            arbitrators: hex[2..].to_vec(),
+            quorum: 1,
+            network: "bitcoin_signet".into(),
+        })
+        .unwrap();
+        assert!(contract.collateral.multisig_address.starts_with("tb1p"));
+        let addr = wallet::address(&secret(&people[1]), "bitcoin_signet").unwrap();
+        assert!(addr.to_string().starts_with("tb1p"));
+        let parsed = wallet::parse_address(&addr.to_string(), "bitcoin_signet").unwrap();
+        assert_eq!(parsed, addr);
+
+        let utxos = vec![Utxo {
+            txid: "22".repeat(32),
+            vout: 0,
+            value: 50_000,
+        }];
+        let plan = Plan {
+            pay: vec![],
+            rest_to: Some(addr),
+            fee_rate: 2.0,
+            lock_time: None,
+            max_fee_percent: spend::DEFAULT_MAX_FEE_PERCENT,
+        };
+        let metas = spend::start(&contract, &secret(&people[0]), &utxos, &plan).unwrap();
+        let done = spend::continue_sign(
+            &contract,
+            &secret(&people[1]),
+            &metas,
+            spend::DEFAULT_MAX_FEE_PERCENT,
+        )
+        .unwrap();
+        assert!(spend::finalize(&contract, &done).is_ok());
+    }
 }
