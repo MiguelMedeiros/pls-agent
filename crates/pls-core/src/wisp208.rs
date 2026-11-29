@@ -148,6 +148,59 @@ pub fn is_unpinned_peer(peer: &str) -> bool {
     t.is_empty() || t == "*" || t.starts_with("open:")
 }
 
+const Z32_ALPHABET: &[u8; 32] = b"ybndrfg8ejkmcpqxot1uwisza345h769";
+
+/// Encodes raw bytes using Ghostly's z-base-32 alphabet (WISP 02 / `@ghostly/core/bytes.ts`).
+pub fn to_z32(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
+    let mut bits: u32 = 0;
+    let mut value: u32 = 0;
+    for &byte in bytes {
+        value = (value << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            out.push(Z32_ALPHABET[((value >> (bits - 5)) & 31) as usize] as char);
+            bits -= 5;
+        }
+        value &= (1 << bits) - 1;
+    }
+    if bits > 0 {
+        out.push(Z32_ALPHABET[((value << (5 - bits)) & 31) as usize] as char);
+    }
+    out
+}
+
+/// Decodes a z-base-32 string into raw bytes (`@ghostly/core/bytes.ts`).
+pub fn from_z32(s: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((s.len() * 5) / 8);
+    let mut bits: u32 = 0;
+    let mut value: u32 = 0;
+    for ch in s.bytes() {
+        let Some(v) = Z32_ALPHABET.iter().position(|&b| b == ch) else {
+            bail!("invalid z-base-32 character `{}`", ch as char);
+        };
+        value = (value << 5) | (v as u32);
+        bits += 5;
+        if bits >= 8 {
+            out.push(((value >> (bits - 8)) & 0xff) as u8);
+            bits -= 8;
+        }
+        value &= (1 << bits) - 1;
+    }
+    Ok(out)
+}
+
+/// Exact match of `@ghostly/core`'s `isZ32Key`: canonical 52-char z-base-32 32-byte key.
+pub fn is_z32_key(s: &str) -> bool {
+    if s.len() != 52 {
+        return false;
+    }
+    let Ok(bytes) = from_z32(s) else {
+        return false;
+    };
+    bytes.len() == 32 && to_z32(&bytes) == s
+}
+
 /// Normalizes a CLI or frame network identifier and enforces the WISP 208
 /// Testnet/Signet guardrail (`ESCROW_MAINNET_ENABLED = false`).
 pub fn normalize_escrow_network(network: &str) -> Result<&'static str> {
@@ -727,7 +780,11 @@ pub enum EscrowOp {
         ts: u64,
         #[serde(default = "default_cancel_by")]
         by: EscrowRole,
-        #[serde(rename = "proposalId")]
+        #[serde(
+            rename = "proposalId",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
         proposal_id: String,
         resolution: SpendIntent,
         #[serde(rename = "settlementTxid")]
@@ -1050,6 +1107,8 @@ pub struct EscrowRecord {
     pub recomputed_address: Option<String>,
     pub unsigned_digest: Option<String>,
     pub utxos: Vec<EscrowUtxoStatus>,
+    #[serde(default)]
+    pub claimed_utxos: Vec<EscrowUtxoStatus>,
     pub active_proposals: Vec<ActiveProposal>,
     pub dispute: Option<DisputeRecord>,
     pub settlement_txid: Option<String>,
@@ -1138,10 +1197,16 @@ impl EscrowRecord {
         }
         if roles.seller.xonly.is_some()
             || roles.seller.role_bind_sig.is_some()
+            || roles.seller.payout_address.is_some()
+            || roles.seller.payout_bind_sig.is_some()
             || roles.arbitrator.xonly.is_some()
             || roles.arbitrator.role_bind_sig.is_some()
+            || roles.arbitrator.payout_address.is_some()
+            || roles.arbitrator.payout_bind_sig.is_some()
         {
-            bail!("escrow.propose may only bind buyer's own key; seller and arbitrator must bind via escrow.join");
+            bail!(
+                "refused (invalid_propose_role_fields): escrow.propose may only bind buyer's own key and payoutAddress; seller and arbitrator must bind via escrow.join"
+            );
         }
 
         // Proposer must bind buyer role with valid roleBindSig.
@@ -1169,10 +1234,22 @@ impl EscrowRecord {
         let validated_buyer_payout = match &roles.buyer.payout_address {
             Some(pa) => {
                 let parsed = crate::wallet::parse_address(pa, pls_net)?;
-                if let Some(pbs) = &roles.buyer.payout_bind_sig {
-                    if !verify_payout_bind(bx, id, EscrowRole::Buyer, pa, terms_hash, pbs) {
-                        bail!("invalid buyer payoutBindSig in escrow.propose");
-                    }
+                let pbs = roles.buyer.payout_bind_sig.as_deref().ok_or_else(|| {
+                    anyhow!(
+                        "refused (missing_payout_bind_sig): escrow.propose with buyer.payoutAddress requires buyer.payoutBindSig"
+                    )
+                })?;
+                if !verify_payout_bind(bx, id, EscrowRole::Buyer, pa, terms_hash, pbs)
+                    && !verify_payout_bind(
+                        bx,
+                        id,
+                        EscrowRole::Buyer,
+                        &parsed.to_string(),
+                        terms_hash,
+                        pbs,
+                    )
+                {
+                    bail!("invalid buyer payoutBindSig in escrow.propose");
                 }
                 Some(parsed.to_string())
             }
@@ -1183,16 +1260,6 @@ impl EscrowRecord {
                 None
             }
         };
-
-        for pa in [
-            &roles.seller.payout_address,
-            &roles.arbitrator.payout_address,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            crate::wallet::parse_address(pa, pls_net)?;
-        }
 
         Ok(Self {
             id: id.clone(),
@@ -1227,7 +1294,7 @@ impl EscrowRecord {
                     .clone()
                     .unwrap_or_else(|| "Seller".into()),
                 xonly: None,
-                payout_address: roles.seller.payout_address.clone(),
+                payout_address: None,
                 role_bind_sig: None,
                 contract_sig: None,
             },
@@ -1239,13 +1306,14 @@ impl EscrowRecord {
                     .clone()
                     .unwrap_or_else(|| "Arbitrator".into()),
                 xonly: None,
-                payout_address: roles.arbitrator.payout_address.clone(),
+                payout_address: None,
                 role_bind_sig: None,
                 contract_sig: None,
             },
             recomputed_address: None,
             unsigned_digest: None,
             utxos: vec![],
+            claimed_utxos: vec![],
             active_proposals: vec![],
             dispute: None,
             settlement_txid: None,
@@ -1534,8 +1602,10 @@ impl EscrowRecord {
                 self.updated_at = *ts;
             }
             EscrowOp::TxStatus { ts, utxos, .. } => {
-                // Advisory only: recorded as hint, caller MUST verify via Esplora before trusting funds.
-                self.utxos = utxos.clone();
+                // Advisory hint only: never mutates `self.utxos` (which is strictly reserved
+                // for Esplora-verified collateral UTXOs so peers cannot DoS Join/Cancel or
+                // bypass `address_in_use`).
+                self.claimed_utxos = utxos.clone();
                 self.updated_at = *ts;
             }
             EscrowOp::Cosign {
@@ -1555,6 +1625,18 @@ impl EscrowRecord {
                         "refused (incomplete_signatures): cannot cosign before all 3 parties sign"
                     );
                 }
+                if self.collateral_type != "taproot-v0" {
+                    bail!(
+                        "refused (invalid_collateral_type): escrow.cosign requires collateralType taproot-v0, got {}",
+                        self.collateral_type
+                    );
+                }
+                if *intent == SpendIntent::DisputeAward
+                    && self.state != EscrowState::Disputed
+                    && self.dispute.is_none()
+                {
+                    bail!("refused (invalid_transition): dispute_award requires an open dispute");
+                }
                 if outputs.is_empty() {
                     bail!("cosign outputs must not be empty");
                 }
@@ -1564,95 +1646,111 @@ impl EscrowRecord {
                     spend::check_output_dust(&parsed_addr.script_pubkey(), o.sats)?;
                 }
 
-                let mut verified_proposer: Option<EscrowRole> = None;
-                if self.collateral_type == "taproot-v0" {
-                    let uc = self.unsigned_contract()?;
-                    let summary = spend::summarize(&uc, psbts_metadata)
-                        .map_err(|e| anyhow!("mismatched_psbt_outputs or invalid PSBT: {e:#}"))?;
-                    if summary.fee_sats != *fee_sats {
+                let uc = self.unsigned_contract()?;
+                let summary = spend::summarize(&uc, psbts_metadata)
+                    .map_err(|e| anyhow!("mismatched_psbt_outputs or invalid PSBT: {e:#}"))?;
+                if summary.fee_sats != *fee_sats {
+                    bail!(
+                        "cosign feeSats {} does not match PSBT fee {}",
+                        fee_sats,
+                        summary.fee_sats
+                    );
+                }
+                let actual_outs: Vec<EscrowOutputSpec> = summary
+                    .outputs
+                    .iter()
+                    .map(|o| EscrowOutputSpec {
+                        address: o.address.clone(),
+                        sats: o.sats,
+                    })
+                    .collect();
+                if actual_outs != *outputs {
+                    bail!("mismatched_psbt_outputs: frame outputs do not match PSBT outputs");
+                }
+                let percent = summary.fee_sats as f64 * 100.0 / summary.inputs_sats.max(1) as f64;
+                if percent > *max_fee_percent {
+                    bail!(
+                        "PSBT fee {:.1}% exceeds maxFeePercent {}%",
+                        percent,
+                        max_fee_percent
+                    );
+                }
+
+                // Determine which bound role key(s) signed EVERY candidate PSBT path.
+                let bx = self.buyer.xonly.as_deref().unwrap();
+                let sx = self.seller.xonly.as_deref().unwrap();
+                let ax = self.arbitrator.xonly.as_deref().unwrap();
+                let signed_every_path = |rx: &str| {
+                    !summary.paths.is_empty()
+                        && summary
+                            .paths
+                            .iter()
+                            .all(|p| p.signed_by.iter().any(|k| k == rx))
+                };
+                let arb_signed = signed_every_path(ax);
+                let buyer_signed = signed_every_path(bx);
+                let seller_signed = signed_every_path(sx);
+
+                let signer_role = match *intent {
+                    SpendIntent::DisputeAward => {
+                        if !arb_signed {
+                            bail!(
+                                "refused (unauthorized_role): dispute_award proposal must be signed by the bound arbitrator"
+                            );
+                        }
+                        EscrowRole::Arbitrator
+                    }
+                    SpendIntent::Release | SpendIntent::Refund => {
+                        if buyer_signed {
+                            EscrowRole::Buyer
+                        } else if seller_signed {
+                            EscrowRole::Seller
+                        } else {
+                            bail!(
+                                "refused (unauthorized_role): {:?} proposal must be signed by buyer or seller",
+                                intent
+                            );
+                        }
+                    }
+                };
+                if let Some(sp) = sender_peer {
+                    let expected_peer = &self.role_ref(signer_role).peer;
+                    if !is_unpinned_peer(expected_peer) && expected_peer != sp {
+                        // Allow 2-of-2 PSBT if the sender is the second signer on that path.
+                        let sender_also_signed = [
+                            (EscrowRole::Buyer, buyer_signed),
+                            (EscrowRole::Seller, seller_signed),
+                            (EscrowRole::Arbitrator, arb_signed),
+                        ]
+                        .into_iter()
+                        .any(|(r, ok)| ok && self.role_ref(r).peer == sp);
+                        if !sender_also_signed {
+                            bail!(
+                                "refused (unauthorized_peer): cosign sender {sp} did not sign the PSBT"
+                            );
+                        }
+                    }
+                }
+                let verified_proposer = Some(signer_role);
+                if let Some(existing) = self
+                    .active_proposals
+                    .iter()
+                    .find(|p| p.proposal_id == *proposal_id)
+                {
+                    if existing.proposer_role != verified_proposer {
                         bail!(
-                            "cosign feeSats {} does not match PSBT fee {}",
-                            fee_sats,
-                            summary.fee_sats
+                            "refused (duplicate_proposal_id): proposalId `{proposal_id}` is already owned by {:?}",
+                            existing.proposer_role
                         );
                     }
-                    let actual_outs: Vec<EscrowOutputSpec> = summary
-                        .outputs
-                        .iter()
-                        .map(|o| EscrowOutputSpec {
-                            address: o.address.clone(),
-                            sats: o.sats,
-                        })
-                        .collect();
-                    if actual_outs != *outputs {
-                        bail!("mismatched_psbt_outputs: frame outputs do not match PSBT outputs");
-                    }
-                    let percent =
-                        summary.fee_sats as f64 * 100.0 / summary.inputs_sats.max(1) as f64;
-                    if percent > *max_fee_percent {
+                    if existing.intent == SpendIntent::DisputeAward
+                        && *intent != SpendIntent::DisputeAward
+                    {
                         bail!(
-                            "PSBT fee {:.1}% exceeds maxFeePercent {}%",
-                            percent,
-                            max_fee_percent
+                            "refused (duplicate_proposal_id): cannot overwrite dispute_award `{proposal_id}` with {:?}",
+                            intent
                         );
                     }
-
-                    // Determine which bound role key(s) signed EVERY candidate PSBT path.
-                    let bx = self.buyer.xonly.as_deref().unwrap();
-                    let sx = self.seller.xonly.as_deref().unwrap();
-                    let ax = self.arbitrator.xonly.as_deref().unwrap();
-                    let signed_every_path = |rx: &str| {
-                        !summary.paths.is_empty()
-                            && summary
-                                .paths
-                                .iter()
-                                .all(|p| p.signed_by.iter().any(|k| k == rx))
-                    };
-                    let arb_signed = signed_every_path(ax);
-                    let buyer_signed = signed_every_path(bx);
-                    let seller_signed = signed_every_path(sx);
-
-                    let signer_role = match *intent {
-                        SpendIntent::DisputeAward => {
-                            if !arb_signed {
-                                bail!(
-                                    "refused (unauthorized_role): dispute_award proposal must be signed by the bound arbitrator"
-                                );
-                            }
-                            EscrowRole::Arbitrator
-                        }
-                        SpendIntent::Release | SpendIntent::Refund => {
-                            if buyer_signed {
-                                EscrowRole::Buyer
-                            } else if seller_signed {
-                                EscrowRole::Seller
-                            } else {
-                                bail!(
-                                    "refused (unauthorized_role): {:?} proposal must be signed by buyer or seller",
-                                    intent
-                                );
-                            }
-                        }
-                    };
-                    if let Some(sp) = sender_peer {
-                        let expected_peer = &self.role_ref(signer_role).peer;
-                        if !is_unpinned_peer(expected_peer) && expected_peer != sp {
-                            // Allow 2-of-2 PSBT if the sender is the second signer on that path.
-                            let sender_also_signed = [
-                                (EscrowRole::Buyer, buyer_signed),
-                                (EscrowRole::Seller, seller_signed),
-                                (EscrowRole::Arbitrator, arb_signed),
-                            ]
-                            .into_iter()
-                            .any(|(r, ok)| ok && self.role_ref(r).peer == sp);
-                            if !sender_also_signed {
-                                bail!(
-                                    "refused (unauthorized_peer): cosign sender {sp} did not sign the PSBT"
-                                );
-                            }
-                        }
-                    }
-                    verified_proposer = Some(signer_role);
                 }
                 self.active_proposals
                     .retain(|p| p.proposal_id != *proposal_id);
@@ -1667,7 +1765,9 @@ impl EscrowRecord {
                     fee_sats: *fee_sats,
                     psbts_metadata: psbts_metadata.clone(),
                 });
-                if self.state != EscrowState::Disputed || *intent == SpendIntent::DisputeAward {
+                let has_open_dispute =
+                    self.state == EscrowState::Disputed || self.dispute.is_some();
+                if !has_open_dispute || *intent == SpendIntent::DisputeAward {
                     self.state = EscrowState::Settling;
                 }
                 self.updated_at = *ts;
@@ -1938,6 +2038,10 @@ pub fn verify_card_for_funding(card: &EscrowCard, record: &EscrowRecord) -> Resu
 
 pub const CAPABILITY_PLS_MARKET: &str = "pls-market/1";
 pub const MAX_MARKET_ENVELOPE_BYTES: usize = 16 * 1024;
+pub const MAX_MARKET_TITLE_CHARS: usize = 140;
+pub const MAX_MARKET_SUMMARY_CHARS: usize = 280;
+pub const MAX_MARKET_DESCRIPTION_CHARS: usize = 2_000;
+pub const MAX_MARKET_SATS: u64 = 2_100_000_000_000_000;
 
 /// Checks `^pls-[a-z0-9_-]{4,48}$` (matching `@ghostly/core/plsEscrow.ts`).
 pub fn is_valid_market_id(id: &str) -> bool {
@@ -1952,6 +2056,80 @@ pub fn is_valid_market_id(id: &str) -> bool {
 
 pub fn generate_market_id() -> String {
     format!("pls-{}", &Keys::generate().public_key().to_hex()[..16])
+}
+
+/// Rejects NUL, C0/C1 control chars (except `\n` and `\t` when `allow_multiline` is true),
+/// and Unicode bidi overrides/isolates (`U+202A..U+202E`, `U+2066..U+2069`), matching
+/// `hasUnsafeMarketText` in `@ghostly/core/plsEscrow.ts`.
+pub fn has_unsafe_market_text(text: &str, allow_multiline: bool) -> bool {
+    for u in text.encode_utf16() {
+        if u < 0x20 {
+            if allow_multiline && (u == 0x09 || u == 0x0a) {
+                continue;
+            }
+            return true;
+        }
+        if (0x7f..=0x9f).contains(&u)
+            || (0x202a..=0x202e).contains(&u)
+            || (0x2066..=0x2069).contains(&u)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_market_fields(
+    id: &str,
+    listing_type: &str,
+    status: &str,
+    price_sats: Option<u64>,
+    ghostly_peer: Option<&str>,
+    title: &str,
+    summary: &str,
+    description: &str,
+) -> Result<()> {
+    if !is_valid_market_id(id) {
+        bail!(
+            "invalid market listing id `{id}`; expected pls-<4..48 lowercase alphanumeric, _, or - chars>"
+        );
+    }
+    if !matches!(listing_type, "offer" | "request" | "arbitrator") {
+        bail!("unsupported listingType `{listing_type}`; expected offer, request, or arbitrator");
+    }
+    if !matches!(status, "active" | "closed") {
+        bail!("unsupported market status `{status}`; expected active or closed");
+    }
+    let title_units = title.encode_utf16().count();
+    if title_units == 0
+        || title_units > MAX_MARKET_TITLE_CHARS
+        || title.trim().is_empty()
+        || has_unsafe_market_text(title, false)
+    {
+        bail!("invalid pls-market title: must be 1..={MAX_MARKET_TITLE_CHARS} single-line safe chars and non-blank");
+    }
+    let summary_units = summary.encode_utf16().count();
+    if summary_units > MAX_MARKET_SUMMARY_CHARS || has_unsafe_market_text(summary, false) {
+        bail!("invalid pls-market summary: must be 0..={MAX_MARKET_SUMMARY_CHARS} single-line safe chars");
+    }
+    let desc_units = description.encode_utf16().count();
+    if desc_units > MAX_MARKET_DESCRIPTION_CHARS || has_unsafe_market_text(description, true) {
+        bail!(
+            "invalid pls-market description: must be 0..={MAX_MARKET_DESCRIPTION_CHARS} safe chars"
+        );
+    }
+    if let Some(ps) = price_sats {
+        if ps > MAX_MARKET_SATS {
+            bail!("amount_out_of_range: priceSats ({ps}) exceeds {MAX_MARKET_SATS}");
+        }
+    }
+    if let Some(gp) = ghostly_peer {
+        if !is_z32_key(gp) {
+            bail!("ghostlyPeer must be a valid 52-character Ghostly z32 peer key");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1988,17 +2166,16 @@ pub fn market_listing_digest(
     summary: &str,
     description: &str,
 ) -> Result<[u8; 32]> {
-    if !is_valid_market_id(id) {
-        bail!(
-            "invalid market listing id `{id}`; expected pls-<4..48 lowercase alphanumeric, _, or - chars>"
-        );
-    }
-    if !matches!(listing_type, "offer" | "request" | "arbitrator") {
-        bail!("unsupported listingType `{listing_type}`; expected offer, request, or arbitrator");
-    }
-    if !matches!(status, "active" | "closed") {
-        bail!("unsupported market status `{status}`; expected active or closed");
-    }
+    validate_market_fields(
+        id,
+        listing_type,
+        status,
+        price_sats,
+        ghostly_peer,
+        title,
+        summary,
+        description,
+    )?;
     let norm_x = normalize_pubkey(author_xonly)?;
     let body_hash = encode_hex(&hash::hash_from_json(&serde_json::json!({
         "description": description,
@@ -2027,9 +2204,6 @@ impl GhostlyMarketEnvelope {
         ghostly_peer: Option<String>,
         created_at: u64,
     ) -> Result<Self> {
-        if status == "active" && title.trim().is_empty() {
-            bail!("market listing title must not be empty");
-        }
         let author_xonly = crate::keys::pubkey_of(secret)?;
         let digest = market_listing_digest(
             &id,
@@ -2086,7 +2260,18 @@ impl GhostlyMarketEnvelope {
         if env.kind != CAPABILITY_PLS_MARKET {
             bail!("unsupported market envelope kind `{}`", env.kind);
         }
+        if env.author_xonly.len() != 64
+            || !env.author_xonly.chars().all(|c| {
+                c.is_ascii_lowercase() || (c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            })
+        {
+            bail!("authorXonly must be 64 lowercase hex characters");
+        }
+        if env.sig.len() != 128 || !env.sig.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!("sig must be 128 hex characters");
+        }
         env.author_xonly = normalize_pubkey(&env.author_xonly)?;
+        env.sig = env.sig.to_ascii_lowercase();
         let digest = market_listing_digest(
             &env.id,
             &env.listing_type,
@@ -2104,6 +2289,98 @@ impl GhostlyMarketEnvelope {
         }
         Ok(env)
     }
+}
+
+/// Extracts and verifies at most one ```` ```pls-market ```` block from a chat/group message,
+/// matching `parsePlsMarketBlock` in `@ghostly/core/plsEscrow.ts` (rejects >32 KiB messages,
+/// unclosed fences, and messages carrying multiple `pls-market` blocks).
+pub fn parse_pls_market_message(text: &str) -> Result<Option<GhostlyMarketEnvelope>> {
+    if !text.contains("```pls-market") {
+        return Ok(None);
+    }
+    if text.len() > MAX_ESCROW_FRAME_BYTES {
+        bail!(
+            "pls-market message exceeds {} bytes",
+            MAX_ESCROW_FRAME_BYTES
+        );
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    let mut in_block = false;
+    let mut body_lines: Vec<&str> = Vec::new();
+    for raw_line in text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if !in_block {
+            if line.trim() == "```pls-market" {
+                in_block = true;
+                body_lines.clear();
+            }
+            continue;
+        }
+        let trimmed_end = line.trim_end();
+        if trimmed_end.trim_start() == "```" {
+            blocks.push(body_lines.join("\n"));
+            in_block = false;
+            body_lines.clear();
+        } else if let Some(prefix) = trimmed_end.strip_suffix("```") {
+            body_lines.push(prefix);
+            blocks.push(body_lines.join("\n"));
+            in_block = false;
+            body_lines.clear();
+        } else {
+            body_lines.push(line);
+        }
+    }
+    if in_block {
+        bail!("unclosed ```pls-market fence");
+    }
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+    if blocks.len() > 1 {
+        bail!("multiple ```pls-market blocks in one message are rejected");
+    }
+    Ok(Some(GhostlyMarketEnvelope::from_wire_json(
+        blocks[0].trim(),
+    )?))
+}
+
+/// Commutatively deduplicates verified `pls-market/1` envelopes by `(author_xonly, id)`,
+/// matching `reducePlsMarketListings` in `@ghostly/core/plsEscrow.ts` (`createdAt` wins,
+/// `"closed"` beats `"active"` at equal `createdAt`, then lexicographic `sig` tie-break).
+pub fn reduce_market_envelopes<I>(envelopes: I) -> Vec<GhostlyMarketEnvelope>
+where
+    I: IntoIterator<Item = GhostlyMarketEnvelope>,
+{
+    let mut by_key: BTreeMap<(String, String), GhostlyMarketEnvelope> = BTreeMap::new();
+    for cand in envelopes {
+        let key = (cand.author_xonly.clone(), cand.id.clone());
+        let replace = match by_key.get(&key) {
+            None => true,
+            Some(prev) => {
+                if cand.created_at > prev.created_at {
+                    true
+                } else if cand.created_at == prev.created_at {
+                    if cand.status == "closed" && prev.status != "closed" {
+                        true
+                    } else {
+                        cand.status == prev.status && cand.sig > prev.sig
+                    }
+                } else {
+                    false
+                }
+            }
+        };
+        if replace {
+            by_key.insert(key, cand);
+        }
+    }
+    let mut out: Vec<GhostlyMarketEnvelope> = by_key.into_values().collect();
+    out.sort_by(|a, b| {
+        b.created_at.cmp(&a.created_at).then_with(|| {
+            format!("{}:{}", a.author_xonly, a.id).cmp(&format!("{}:{}", b.author_xonly, b.id))
+        })
+    });
+    out
 }
 
 #[cfg(test)]
@@ -2714,6 +2991,74 @@ mod tests {
         )
         .unwrap();
         let seller_sum = crate::spend::summarize(&uc, &seller_metas).unwrap();
+        // Before a dispute is opened, DisputeAward is rejected with invalid_transition.
+        let arb_metas = crate::spend::start(
+            &uc,
+            &a_sec,
+            &utxos,
+            &crate::spend::Plan {
+                pay: vec![],
+                rest_to: Some(crate::wallet::parse_address(&buyer_pa, "bitcoin_signet").unwrap()),
+                fee_rate: 1.0,
+                lock_time: None,
+                max_fee_percent: 10.0,
+            },
+        )
+        .unwrap();
+        let arb_sum = crate::spend::summarize(&uc, &arb_metas).unwrap();
+        let premature_award_err = rec
+            .apply_frame(&EscrowFrame::new(EscrowOp::Cosign {
+                id: id.into(),
+                ts: 1_796_050_024_000,
+                proposal_id: "sp_arb_ruling_01".into(),
+                intent: SpendIntent::DisputeAward,
+                delivery_digest: None,
+                delivery_file_id: None,
+                max_fee_percent: 10.0,
+                outputs: arb_sum
+                    .outputs
+                    .iter()
+                    .map(|o| EscrowOutputSpec {
+                        address: o.address.clone(),
+                        sats: o.sats,
+                    })
+                    .collect(),
+                fee_sats: arb_sum.fee_sats,
+                psbts_metadata: arb_metas.clone(),
+            }))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            premature_award_err.contains("invalid_transition"),
+            "{premature_award_err}"
+        );
+
+        // Open a genuine signed dispute from Buyer.
+        let disp_ts = 1_796_050_024_500;
+        rec.apply_frame_authenticated(
+            &EscrowFrame::new(EscrowOp::Dispute {
+                id: id.into(),
+                ts: disp_ts,
+                opened_by: EscrowRole::Buyer,
+                reason: "incomplete work".into(),
+                requested_split: vec![],
+                evidence: vec![],
+                sig: sign_dispute(
+                    &b_sec,
+                    id,
+                    disp_ts,
+                    EscrowRole::Buyer,
+                    "incomplete work",
+                    &[],
+                )
+                .unwrap(),
+            }),
+            Some("peer:buyer"),
+        )
+        .unwrap();
+        assert_eq!(rec.state, EscrowState::Disputed);
+
+        // Seller still cannot spoof a DisputeAward proposal during a dispute (`unauthorized_role`).
         let spoof_arb_err = rec
             .apply_frame(&EscrowFrame::new(EscrowOp::Cosign {
                 id: id.into(),
@@ -2732,7 +3077,7 @@ mod tests {
                     })
                     .collect(),
                 fee_sats: seller_sum.fee_sats,
-                psbts_metadata: seller_metas,
+                psbts_metadata: seller_metas.clone(),
             }))
             .unwrap_err()
             .to_string();
@@ -2741,28 +3086,87 @@ mod tests {
             "{spoof_arb_err}"
         );
 
-        // Even a validly signed Settled frame only records `claimed_settlement_txid` (never terminal without Esplora).
-        let valid_settled = EscrowFrame::new(EscrowOp::Settled {
-            id: id.into(),
-            ts: 1_796_050_030_000,
-            by: EscrowRole::Seller,
-            proposal_id: "sp_1234567890abcdef".into(),
-            resolution: SpendIntent::Release,
-            settlement_txid: "55".repeat(32),
-            sig: sign_settled(
+        // Arbitrator publishes valid DisputeAward `sp_arb_ruling_01`; losing Seller cannot clobber it by reusing `sp_arb_ruling_01`!
+        rec.apply_frame_authenticated(
+            &EscrowFrame::new(EscrowOp::Cosign {
+                id: id.into(),
+                ts: 1_796_050_026_000,
+                proposal_id: "sp_arb_ruling_01".into(),
+                intent: SpendIntent::DisputeAward,
+                delivery_digest: None,
+                delivery_file_id: None,
+                max_fee_percent: 10.0,
+                outputs: arb_sum
+                    .outputs
+                    .iter()
+                    .map(|o| EscrowOutputSpec {
+                        address: o.address.clone(),
+                        sats: o.sats,
+                    })
+                    .collect(),
+                fee_sats: arb_sum.fee_sats,
+                psbts_metadata: arb_metas,
+            }),
+            Some("peer:arb"),
+        )
+        .unwrap();
+        let clobber_err = rec
+            .apply_frame_authenticated(
+                &EscrowFrame::new(EscrowOp::Cosign {
+                    id: id.into(),
+                    ts: 1_796_050_027_000,
+                    proposal_id: "sp_arb_ruling_01".into(),
+                    intent: SpendIntent::Release,
+                    delivery_digest: None,
+                    delivery_file_id: None,
+                    max_fee_percent: 10.0,
+                    outputs: seller_sum
+                        .outputs
+                        .iter()
+                        .map(|o| EscrowOutputSpec {
+                            address: o.address.clone(),
+                            sats: o.sats,
+                        })
+                        .collect(),
+                    fee_sats: seller_sum.fee_sats,
+                    psbts_metadata: seller_metas,
+                }),
+                Some("peer:seller"),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            clobber_err.contains("duplicate_proposal_id"),
+            "{clobber_err}"
+        );
+        assert_eq!(rec.active_proposals.len(), 1);
+        assert_eq!(rec.active_proposals[0].intent, SpendIntent::DisputeAward);
+
+        // Validly signed Settled frame (even without proposalId on wire) only records `claimed_settlement_txid`.
+        let raw_settled_no_prop = serde_json::json!({
+            "t": "escrow",
+            "v": 1,
+            "op": "escrow.settled",
+            "id": id,
+            "ts": 1_796_050_030_000u64,
+            "by": "seller",
+            "resolution": "release",
+            "settlementTxid": "55".repeat(32),
+            "sig": sign_settled(
                 &s_sec,
                 id,
                 1_796_050_030_000,
                 EscrowRole::Seller,
-                "sp_1234567890abcdef",
+                "",
                 SpendIntent::Release,
                 &"55".repeat(32),
-            )
-            .unwrap(),
+            ).unwrap()
         });
-        rec.apply_frame_authenticated(&valid_settled, Some("peer:seller"))
+        let settled_no_prop =
+            EscrowFrame::from_wire_json(&raw_settled_no_prop.to_string()).unwrap();
+        rec.apply_frame_authenticated(&settled_no_prop, Some("peer:seller"))
             .unwrap();
-        assert_eq!(rec.state, EscrowState::Joined);
+        assert_eq!(rec.state, EscrowState::Settling);
         assert_eq!(
             rec.claimed_settlement_txid.as_deref(),
             Some("55".repeat(32).as_str())
@@ -2770,26 +3174,309 @@ mod tests {
     }
 
     #[test]
-    fn pls_market_v1_signing_digest_and_tamper_rejection() {
+    fn propose_rejects_planted_seller_payout_and_tx_status_never_blocks_join_or_cancel() {
+        let buyer = Keys::generate();
+        let seller = Keys::generate();
+        let b_sec = buyer.secret_key().to_secret_bytes();
+        let s_sec = seller.secret_key().to_secret_bytes();
+        let buyer_pa = crate::wallet::address(&b_sec, "bitcoin_signet")
+            .unwrap()
+            .to_string();
+        let id = "esc_proposeguard1234";
+
+        // 1. Buyer tries to plant `roles.seller.payoutAddress = buyer_pa` in `escrow.propose` -> rejected!
+        let planted = EscrowFrame::new(EscrowOp::Propose {
+            id: id.into(),
+            ts: 1_796_060_000_000,
+            card_msg_id: None,
+            title: "Planted seller payout".into(),
+            network: "mutinynet".into(),
+            collateral_type: "taproot-v0".into(),
+            amount_sats: 30_000,
+            seller_bond_sats: 0,
+            min_confirmations: 1,
+            timelock_blocks: 0,
+            deadline_at: None,
+            terms_hash: TERMS_HASH.into(),
+            terms_file_id: None,
+            quorum: 1,
+            roles: Box::new(ProposedRoles {
+                buyer: ProposedRoleSlot {
+                    peer: "peer:buyer".into(),
+                    label: None,
+                    xonly: Some(buyer.public_key().to_hex()),
+                    payout_address: Some(buyer_pa.clone()),
+                    payout_bind_sig: Some(
+                        sign_payout_bind(&b_sec, id, EscrowRole::Buyer, &buyer_pa, TERMS_HASH)
+                            .unwrap(),
+                    ),
+                    role_bind_sig: Some(
+                        sign_role_bind(&b_sec, id, EscrowRole::Buyer, "peer:buyer", TERMS_HASH)
+                            .unwrap(),
+                    ),
+                    fee_sats: None,
+                },
+                seller: ProposedRoleSlot {
+                    peer: "open:seller".into(),
+                    payout_address: Some(buyer_pa.clone()),
+                    ..Default::default()
+                },
+                arbitrator: ProposedRoleSlot {
+                    peer: "open:arbitrator".into(),
+                    ..Default::default()
+                },
+            }),
+        });
+        let err = EscrowRecord::from_propose_authenticated("grp_1", &planted, Some("peer:buyer"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid_propose_role_fields"), "{err}");
+
+        // 2. Buyer sets `buyer.payoutAddress` without `buyer.payoutBindSig` -> rejected!
+        let unsigned_pa = EscrowFrame::new(EscrowOp::Propose {
+            id: id.into(),
+            ts: 1_796_060_000_000,
+            card_msg_id: None,
+            title: "Unsigned buyer payout".into(),
+            network: "mutinynet".into(),
+            collateral_type: "taproot-v0".into(),
+            amount_sats: 30_000,
+            seller_bond_sats: 0,
+            min_confirmations: 1,
+            timelock_blocks: 0,
+            deadline_at: None,
+            terms_hash: TERMS_HASH.into(),
+            terms_file_id: None,
+            quorum: 1,
+            roles: Box::new(ProposedRoles {
+                buyer: ProposedRoleSlot {
+                    peer: "peer:buyer".into(),
+                    label: None,
+                    xonly: Some(buyer.public_key().to_hex()),
+                    payout_address: Some(buyer_pa.clone()),
+                    payout_bind_sig: None,
+                    role_bind_sig: Some(
+                        sign_role_bind(&b_sec, id, EscrowRole::Buyer, "peer:buyer", TERMS_HASH)
+                            .unwrap(),
+                    ),
+                    fee_sats: None,
+                },
+                seller: ProposedRoleSlot {
+                    peer: "open:seller".into(),
+                    ..Default::default()
+                },
+                arbitrator: ProposedRoleSlot {
+                    peer: "open:arbitrator".into(),
+                    ..Default::default()
+                },
+            }),
+        });
+        let err2 =
+            EscrowRecord::from_propose_authenticated("grp_1", &unsigned_pa, Some("peer:buyer"))
+                .unwrap_err()
+                .to_string();
+        assert!(err2.contains("missing_payout_bind_sig"), "{err2}");
+
+        // 3. Unauthenticated `escrow.tx_status` only populates `claimed_utxos` and NEVER blocks `Join` or `Cancel`!
+        let clean = EscrowFrame::new(EscrowOp::Propose {
+            id: id.into(),
+            ts: 1_796_060_000_000,
+            card_msg_id: None,
+            title: "Clean propose".into(),
+            network: "mutinynet".into(),
+            collateral_type: "taproot-v0".into(),
+            amount_sats: 30_000,
+            seller_bond_sats: 0,
+            min_confirmations: 1,
+            timelock_blocks: 0,
+            deadline_at: None,
+            terms_hash: TERMS_HASH.into(),
+            terms_file_id: None,
+            quorum: 1,
+            roles: Box::new(ProposedRoles {
+                buyer: ProposedRoleSlot {
+                    peer: "peer:buyer".into(),
+                    label: None,
+                    xonly: Some(buyer.public_key().to_hex()),
+                    payout_address: Some(buyer_pa.clone()),
+                    payout_bind_sig: Some(
+                        sign_payout_bind(&b_sec, id, EscrowRole::Buyer, &buyer_pa, TERMS_HASH)
+                            .unwrap(),
+                    ),
+                    role_bind_sig: Some(
+                        sign_role_bind(&b_sec, id, EscrowRole::Buyer, "peer:buyer", TERMS_HASH)
+                            .unwrap(),
+                    ),
+                    fee_sats: None,
+                },
+                seller: ProposedRoleSlot {
+                    peer: "open:seller".into(),
+                    ..Default::default()
+                },
+                arbitrator: ProposedRoleSlot {
+                    peer: "open:arbitrator".into(),
+                    ..Default::default()
+                },
+            }),
+        });
+        let mut rec =
+            EscrowRecord::from_propose_authenticated("grp_1", &clean, Some("peer:buyer")).unwrap();
+        rec.apply_frame_authenticated(
+            &EscrowFrame::new(EscrowOp::TxStatus {
+                id: id.into(),
+                ts: 1_796_060_001_000,
+                utxos: vec![EscrowUtxoStatus {
+                    txid: "aa".repeat(32),
+                    vout: 0,
+                    sats: 30_000,
+                    confirmations: 1,
+                }],
+            }),
+            Some("peer:mallory"),
+        )
+        .unwrap();
+        assert!(rec.utxos.is_empty());
+        assert_eq!(rec.claimed_utxos.len(), 1);
+
+        // Seller can still join cleanly, and Buyer can still cancel cleanly!
+        let seller_pa = crate::wallet::address(&s_sec, "bitcoin_signet")
+            .unwrap()
+            .to_string();
+        rec.apply_frame_authenticated(
+            &EscrowFrame::new(EscrowOp::Join {
+                id: id.into(),
+                ts: 1_796_060_002_000,
+                role: EscrowRole::Seller,
+                peer: Some("peer:seller".into()),
+                label: None,
+                xonly: seller.public_key().to_hex(),
+                payout_address: Some(seller_pa.clone()),
+                payout_bind_sig: Some(
+                    sign_payout_bind(&s_sec, id, EscrowRole::Seller, &seller_pa, TERMS_HASH)
+                        .unwrap(),
+                ),
+                role_bind_sig: sign_role_bind(
+                    &s_sec,
+                    id,
+                    EscrowRole::Seller,
+                    "peer:seller",
+                    TERMS_HASH,
+                )
+                .unwrap(),
+                recomputed_address: None,
+                contract_sig: None,
+            }),
+            Some("peer:seller"),
+        )
+        .unwrap();
+
+        let cancel_ts = 1_796_060_003_000;
+        rec.apply_frame_authenticated(
+            &EscrowFrame::new(EscrowOp::Cancel {
+                id: id.into(),
+                ts: cancel_ts,
+                by: EscrowRole::Buyer,
+                reason: "cancelled".into(),
+                sig: sign_cancel(&b_sec, id, cancel_ts, EscrowRole::Buyer, "cancelled").unwrap(),
+            }),
+            Some("peer:buyer"),
+        )
+        .unwrap();
+        assert_eq!(rec.state, EscrowState::Cancelled);
+    }
+
+    #[test]
+    fn pls_market_v1_signing_digest_z32_bounds_and_commutative_close() {
         let leo = Keys::generate();
         let attacker = Keys::generate();
         let leo_sec = leo.secret_key().to_secret_bytes();
+        let leo_z32 = to_z32(&hash::hash_bytes(b"mock-ghostly-peer:leo"));
+        assert_eq!(leo_z32.len(), 52);
+        assert!(is_z32_key(&leo_z32));
+        assert!(!is_z32_key("peer:leo"));
+
+        // Non-z32 ghostlyPeer is rejected!
+        assert!(GhostlyMarketEnvelope::sign_new(
+            &leo_sec,
+            "pls-leo_arbitrator01".into(),
+            "arbitrator",
+            "Bitcoin Signet Referee".into(),
+            "Fast 2-of-3 dispute resolution".into(),
+            "Available daily.".into(),
+            Some(1_000),
+            "active",
+            Some("peer:leo".into()),
+            1_795_950_000,
+        )
+        .is_err());
+
+        // Blank title on `"closed"` or bidi override in summary is rejected!
+        assert!(GhostlyMarketEnvelope::sign_new(
+            &leo_sec,
+            "pls-leo_arbitrator01".into(),
+            "arbitrator",
+            "   ".into(),
+            "".into(),
+            "".into(),
+            None,
+            "closed",
+            Some(leo_z32.clone()),
+            1_795_950_000,
+        )
+        .is_err());
+        assert!(GhostlyMarketEnvelope::sign_new(
+            &leo_sec,
+            "pls-leo_arbitrator01".into(),
+            "arbitrator",
+            "Valid title".into(),
+            "Bidi \u{202E} spoof".into(),
+            "".into(),
+            None,
+            "active",
+            Some(leo_z32.clone()),
+            1_795_950_000,
+        )
+        .is_err());
+
         let env = GhostlyMarketEnvelope::sign_new(
             &leo_sec,
             "pls-leo_arbitrator01".into(),
             "arbitrator",
             "Bitcoin Signet Referee".into(),
             "Fast 2-of-3 dispute resolution".into(),
-            "Available daily for software delivery escrows.".into(),
+            "Available daily for software delivery escrows.\nLine 2.".into(),
             Some(1_000),
             "active",
-            Some("z32_leo".into()),
+            Some(leo_z32.clone()),
             1_795_950_000,
         )
         .unwrap();
         let wire = env.to_wire_json().unwrap();
         let parsed = GhostlyMarketEnvelope::from_wire_json(&wire).unwrap();
         assert_eq!(parsed, env);
+
+        // Multiple ```pls-market blocks in a single message are rejected!
+        let two_blocks = format!("```pls-market\n{wire}\n```\n```pls-market\n{wire}\n```");
+        assert!(parse_pls_market_message(&two_blocks).is_err());
+
+        // Same-second `"closed"` wins commutatively regardless of arrival order!
+        let closed_same_sec = GhostlyMarketEnvelope::sign_new(
+            &leo_sec,
+            "pls-leo_arbitrator01".into(),
+            "arbitrator",
+            "Bitcoin Signet Referee".into(),
+            "Fast 2-of-3 dispute resolution".into(),
+            "Available daily for software delivery escrows.\nLine 2.".into(),
+            Some(1_000),
+            "closed",
+            Some(leo_z32),
+            1_795_950_000,
+        )
+        .unwrap();
+        let r1 = reduce_market_envelopes(vec![env.clone(), closed_same_sec.clone()]);
+        let r2 = reduce_market_envelopes(vec![closed_same_sec, env.clone()]);
+        assert_eq!(r1[0].status, "closed");
+        assert_eq!(r2[0].status, "closed");
 
         // Tamper with authorXonly or priceSats -> signature verification fails.
         let mut bad = env.clone();

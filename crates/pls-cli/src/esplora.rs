@@ -209,6 +209,42 @@ impl Esplora {
         }
     }
 
+    /// Fetches and consensus-decodes a raw transaction by `txid` (`GET /tx/{txid}/hex`).
+    pub async fn fetch_tx(&self, txid: &str) -> Result<Option<bitcoin::Transaction>> {
+        let mut errors = Vec::new();
+        for base in &self.bases {
+            let url = format!("{base}/tx/{txid}/hex");
+            let res = match self.http.get(&url).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    errors.push(format!("{base}: {e}"));
+                    continue;
+                }
+            };
+            if res.status().as_u16() == 404 {
+                return Ok(None);
+            }
+            if let Err(e) = res.error_for_status_ref() {
+                errors.push(format!("{base}: {e}"));
+                continue;
+            }
+            if let Ok(hex_str) = res.text().await {
+                let tx = bitcoin::consensus::encode::deserialize_hex::<bitcoin::Transaction>(
+                    hex_str.trim(),
+                )?;
+                return Ok(Some(tx));
+            }
+        }
+        if errors.is_empty() {
+            Ok(None)
+        } else {
+            bail!(
+                "cannot fetch tx {txid} on block explorer ({})",
+                errors.join("; ")
+            )
+        }
+    }
+
     pub fn explorer_tx_url(&self, txid: &str) -> String {
         let base = self
             .bases
