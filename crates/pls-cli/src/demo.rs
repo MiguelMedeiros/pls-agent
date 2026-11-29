@@ -111,6 +111,21 @@ pub async fn run(
     let mut ghostly_info = json!({ "used": false });
     let mut onchain_info = json!({ "checked": false });
 
+    let sign_locally = || -> Result<Contract> {
+        let mut sigs = BTreeMap::new();
+        for p in [&you, &ana, &leo] {
+            let (pk, sig) = unsigned.sign(&p.secret_bytes())?;
+            sigs.insert(pk, sig);
+        }
+        let file = Contract {
+            body: unsigned.clone(),
+            signatures: sigs,
+        };
+        fs::write(&contract_path, file.to_file_string()?)?;
+        Ok(file)
+    };
+    let mut used_offline_fallback = false;
+
     let signed_contract = if via_ghostly {
         let escrow_net = normalize_escrow_network(&args.network)?.to_string();
         let loopback = gcfg.chat.is_none();
@@ -289,88 +304,103 @@ pub async fn run(
         });
         c
     } else if args.offline {
-        let mut sigs = BTreeMap::new();
-        for p in [&you, &ana, &leo] {
-            let (pk, sig) = unsigned.sign(&p.secret_bytes())?;
-            sigs.insert(pk, sig);
-        }
-        let file = Contract {
-            body: unsigned.clone(),
-            signatures: sigs,
-        };
-        fs::write(&contract_path, file.to_file_string()?)?;
-        file
+        sign_locally()?
     } else {
-        let relays = Relays::connect(relay_urls).await?;
-        let res: Result<(Contract, Value)> = async {
-            let dm = Message {
-                pls_msg: 1,
-                text: format!("Practice contract proposal (sha256 {doc_hash})"),
-                files: vec![Attachment::from_bytes("deal.txt", deal_text.as_bytes())],
-            };
-            let dm_ev = social::build_message(&you.keys, &ana.keys.public_key(), &dm)?;
-            relays.publish(&dm_ev).await?;
-            let opened_dm = social::open_message(&ana.keys, &dm_ev)?;
-            let dm_bytes_ok = opened_dm
-                .files
-                .first()
-                .and_then(|f| f.bytes().ok())
-                .as_deref()
-                == Some(deal_text.as_bytes());
+        let live_attempt = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            let relays = Relays::connect(relay_urls).await?;
+            let res: Result<(Contract, Value)> = async {
+                let dm = Message {
+                    pls_msg: 1,
+                    text: format!("Practice contract proposal (sha256 {doc_hash})"),
+                    files: vec![Attachment::from_bytes("deal.txt", deal_text.as_bytes())],
+                };
+                let dm_ev = social::build_message(&you.keys, &ana.keys.public_key(), &dm)?;
+                relays.publish(&dm_ev).await?;
+                let opened_dm = social::open_message(&ana.keys, &dm_ev)?;
+                let dm_bytes_ok = opened_dm
+                    .files
+                    .first()
+                    .and_then(|f| f.bytes().ok())
+                    .as_deref()
+                    == Some(deal_text.as_bytes());
 
-            let (req_id, req_sent) = flow::request(&relays, &unsigned).await?;
-            for p in [&you, &ana, &leo] {
-                flow::approve(&relays, p, &req_id, &unsigned).await?;
-            }
-            let fetched = flow::fetch(&relays, &you, &req_id, &doc_hash).await?;
-            let mut sigs = fetched.signatures;
-            for p in [&you, &ana, &leo] {
-                if let Entry::Vacant(e) = sigs.entry(p.pubkey_hex()) {
-                    let (_, sig) = unsigned.sign(&p.secret_bytes())?;
-                    e.insert(sig);
+                let (req_id, req_sent) = flow::request(&relays, &unsigned).await?;
+                for p in [&you, &ana, &leo] {
+                    flow::approve(&relays, p, &req_id, &unsigned).await?;
                 }
+                let fetched = flow::fetch(&relays, &you, &req_id, &doc_hash).await?;
+                let mut sigs = fetched.signatures;
+                for p in [&you, &ana, &leo] {
+                    if let Entry::Vacant(e) = sigs.entry(p.pubkey_hex()) {
+                        let (_, sig) = unsigned.sign(&p.secret_bytes())?;
+                        e.insert(sig);
+                    }
+                }
+                let file = Contract {
+                    body: unsigned.clone(),
+                    signatures: sigs,
+                };
+                fs::write(&contract_path, file.to_file_string()?)?;
+                let join_url = format!("{WEB_JOIN_URL}{}", req_id.to_hex());
+                Ok((
+                    file,
+                    json!({
+                        "used": true,
+                        "dm_event_id": dm_ev.id.to_hex(),
+                        "dm_attachment_verified": dm_bytes_ok,
+                        "request_event_id": req_id.to_hex(),
+                        "join_url": join_url,
+                        "relays_accepted": req_sent["accepted_by"],
+                    }),
+                ))
             }
-            let file = Contract {
-                body: unsigned.clone(),
-                signatures: sigs,
-            };
-            fs::write(&contract_path, file.to_file_string()?)?;
-            let join_url = format!("{WEB_JOIN_URL}{}", req_id.to_hex());
-            Ok((
-                file,
-                json!({
-                    "used": true,
-                    "dm_event_id": dm_ev.id.to_hex(),
-                    "dm_attachment_verified": dm_bytes_ok,
-                    "request_event_id": req_id.to_hex(),
-                    "join_url": join_url,
-                    "relays_accepted": req_sent["accepted_by"],
-                }),
-            ))
-        }
+            .await;
+            relays.close().await;
+            res
+        })
         .await;
-        relays.close().await;
-        let (file, info) = res?;
-        nostr_info = info;
 
-        match Esplora::new(&pls_network, esplora_url) {
-            Ok(esp) => match esp.balance(&unsigned.collateral.multisig_address).await {
-                Ok(b) => {
-                    onchain_info = json!({
-                        "checked": true,
-                        "confirmed_sats": b.confirmed,
-                        "unconfirmed_sats": b.unconfirmed,
-                    });
+        match live_attempt {
+            Ok(Ok((file, info))) => {
+                nostr_info = info;
+                match Esplora::new(&pls_network, esplora_url) {
+                    Ok(esp) => match esp.balance(&unsigned.collateral.multisig_address).await {
+                        Ok(b) => {
+                            onchain_info = json!({
+                                "checked": true,
+                                "confirmed_sats": b.confirmed,
+                                "unconfirmed_sats": b.unconfirmed,
+                            });
+                        }
+                        Err(e) => {
+                            onchain_info = json!({ "checked": false, "warning": format!("{e:#}") });
+                        }
+                    },
+                    Err(e) => {
+                        onchain_info = json!({ "checked": false, "warning": format!("{e:#}") });
+                    }
                 }
-                Err(e) => {
-                    onchain_info = json!({ "checked": false, "warning": format!("{e:#}") });
-                }
-            },
-            Err(e) => {
-                onchain_info = json!({ "checked": false, "warning": format!("{e:#}") });
+                file
+            }
+            Ok(Err(e)) => {
+                used_offline_fallback = true;
+                nostr_info = json!({
+                    "used": false,
+                    "offline_fallback": true,
+                    "warning": format!("{e:#}"),
+                });
+                sign_locally()?
+            }
+            Err(_) => {
+                used_offline_fallback = true;
+                nostr_info = json!({
+                    "used": false,
+                    "offline_fallback": true,
+                    "warning": "relay connection timed out; completed locally",
+                });
+                sign_locally()?
             }
         }
-        file
     };
 
     let verification = signed_contract.verify(Some(&doc_hash))?;
@@ -441,6 +471,8 @@ pub async fn run(
         "ghostly_wisp208"
     } else if args.offline {
         "offline"
+    } else if used_offline_fallback {
+        "offline_fallback"
     } else {
         "live_nostr"
     };
@@ -490,10 +522,11 @@ pub async fn run(
             },
         },
         "faucet_hint": faucet_hint,
+        "agent_presentation_rule": "Summarize this practice deal in 3 to 4 short lines of plain human language (do NOT dump npub strings, hex digests, or 12-word backup homework). Then ask ONE simple question offering to: (1) roleplay a dispute with Leo stepping in, (2) browse or post in the marketplace, or (3) start a real deal with someone via Ghostly (`--via ghostly`) or a shareable invite (`pls --json invite --deal \"...\"`).",
         "next_options": [
-            "Play out interactive messages or disputes solo using `pls --home <dir>/ana ...` and `pls --home <dir>/leo ...`.",
-            "In Ghostly chats or 3-party groups, propose a live escrow card with `pls --via ghostly --chat <group> propose ...`.",
-            "Fund your practice wallet address with test coins to run real on-chain `collateral deposit` / `fund` and `release` commands.",
+            "Roleplay a dispute solo using `pls --home <dir>/ana ...` and `pls --home <dir>/leo ...`.",
+            "Start a deal with a real person without technical IDs: use `pls --via ghostly --chat <chat-or-group> propose ...` in Ghostly, or generate a ready-to-forward message with `pls --json invite --deal \"...\"`.",
+            "Browse or post offers and referees in the marketplace (`pls --json market list`).",
         ],
     });
 
@@ -512,23 +545,20 @@ pub async fn run(
     };
 
     let text = format!(
-        "Practice deal completed ({net_label}, transport: {mode_name}).\n\n\
-         Parties:\n\
-           You (Buyer):      {npub_you}\n\
-           Ana (Seller):     {npub_ana} (--home {})\n\
-           Leo (Arbitrator): {npub_leo} (--home {})\n\n\
-         Signed 2-of-3 contract:\n\
-           Document:         {} (sha256 {doc_hash})\n\
-           Contract file:    {} (3/3 Schnorr signatures verified)\n\
-           Multisig safe:    {multisig_addr}\n\
+        "Practice deal completed ({net_label}, mode: {mode_name}).\n\n\
+         3-key safe signed by all 3 parties:\n\
+           You (Buyer), Ana (Seller, --home {}), and Leo (Referee, --home {})\n\
+           Agreement:     {} (sha256 {doc_hash})\n\
+           Contract file: {} (3/3 signatures verified)\n\
+           3-key safe:    {multisig_addr}\n\
          {transport_line}\n\
-         Verified 2-of-3 Taproot endings (13,500 practice sats):\n\
-           1. Settlement (You + Ana): Ana gets {} sats (fee {} sats); Leo never needed\n\
-           2. Refund (You + Leo):     You get {} sats back (fee {} sats)\n\
-           3. Split (You + Leo):      Ana gets 6500 sats, You get {} sats (fee {} sats)\n\n\
+         Verified 2-of-3 endings (13,500 practice sats, any 2 keys open the safe):\n\
+           1. Delivered as agreed (You + Ana): Ana gets {} sats (fee {} sats); Leo never needed\n\
+           2. Not delivered (You + Leo):       You get {} sats back (fee {} sats)\n\
+           3. Dispute split (You + Leo):       Ana gets 6500 sats, You get {} sats (fee {} sats)\n\n\
          What you can do next:\n\
-           - Interactive solo roleplay: ask your AI to act as Ana or Leo using `--home`.\n\
-           - Live Ghostly escrow card: run `pls --via ghostly --chat <chat|group> propose ...`.\n\
+           - Roleplay a dispute: ask your AI to act as Ana and Leo using `--home`.\n\
+           - Invite a real person (no technical IDs needed): run `pls invite --deal \"...\"` or `pls --via ghostly --chat <chat|group> propose ...`.\n\
            - Lock real test coins: send test sats to your wallet ({addr_you}) and run `pls fund` / `pls collateral deposit`.",
         ana_home.display(),
         leo_home.display(),

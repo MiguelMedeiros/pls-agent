@@ -3263,7 +3263,7 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
             "--id" => {
                 i += 1;
             }
-            "--force" | "--once" | "--pretty" => {}
+            "--force" | "--once" | "--pretty" | "--json" => {}
             other => pos.push(other.to_string()),
         }
         i += 1;

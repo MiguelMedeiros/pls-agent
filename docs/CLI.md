@@ -12,19 +12,35 @@ Or build directly from source:
 cargo install --path crates/pls-cli
 ```
 
-Every command accepts `--json` and prints a single structured JSON object (`{"ok": false, "error": "..."}` with exit code 1 on error) so AI agents can drive the entire contract lifecycle reliably.
+Every command accepts `--json` and prints a single structured JSON object (`{"ok": false, "error": "..."}` with exit code 1 on error) so AI agents can drive the entire contract lifecycle reliably while speaking plain human language to the user.
 
 - Keys live in `~/.pls/identity.json` (override with `--home <DIR>`, `$PLS_HOME`, or `$PLS_NSEC`).
 - Relays default to open Nostr relays compatible with the PLS web app (override with `--relay` or `$PLS_RELAYS`).
 - Block explorer queries automatically fall back across public Esplora endpoints (`blockstream.info`, `mempool.space`, `mutinynet.com`; override with `--esplora` or `$PLS_ESPLORA`).
 - Commands that move funds **only show a preview** unless `--confirm` is passed.
 
+## One-Step Setup & Zero-Jargon Invites (`pls status` & `pls invite`)
+
+Initialize your local key, auto-detect whether **Ghostly** P2P messaging is installed, and get structured next-step guidance in a single command:
+
+```bash
+pls --json status --init
+```
+
+Starting an agreement with someone on WhatsApp, Telegram, Signal, Slack, or email without either person ever needing to know what an `npub` is? Generate a ready-to-forward message and AI prompt:
+
+```bash
+pls invite --name "Julio" --deal "Design 3 app icons" --amount-sats 50000 --role buyer
+```
+
+When the other person pastes that message into *their* AI assistant (or opens the web app), their assistant installs `pls` if needed, reads your embedded connection ID automatically, and connects with yours.
+
 ## Solo Practice Walkthrough (`pls demo`)
 
 Testing by yourself with no counterparty or test coins yet? Run:
 
 ```bash
-pls demo                           # live over Nostr relays + testnet explorer (~15s)
+pls demo                           # live over Nostr relays + testnet explorer (auto-falls back offline if unreachable)
 pls --via ghostly demo --offline   # 3-party WISP 208 Ghostly escrow card + buttons (<1s)
 pls demo --offline                 # purely local (<1s)
 ```
@@ -56,8 +72,10 @@ pls --json --via ghostly --chat <group> arbitrate --escrow <esc_id> --proposal <
 
 | Command | What it does |
 | --- | --- |
+| `pls status [--init]` | Check setup readiness, auto-detect Ghostly P2P, and optionally initialize your key |
+| `pls invite [--deal "..."] [--amount-sats N]` | Generate a zero-jargon invite message + AI prompt to forward on any chat app |
 | `pls demo [--offline]` | Run a complete 3-party practice deal (You, Ana, and Leo) in seconds |
-| `pls keys init` / `new` / `import` / `show` | Load or create a 12-word key (NIP-06), import from stdin, or display your `npub` |
+| `pls keys init` / `new` / `import` / `show` | Load or create a 12-word key (NIP-06), import from stdin, or inspect your key |
 | `pls keys backup --reveal` | Print secret recovery words and `nsec` (run by the human directly in their terminal) |
 | `pls doc hash <file>` | Compute SHA-256 of a contract document |
 | `pls contract new ... --out c.json` | Build an unsigned contract file offline |
@@ -72,7 +90,7 @@ pls --json --via ghostly --chat <group> arbitrate --escrow <esc_id> --proposal <
 | `pls spend start c.json --pay ADDR:SATS --rest-to ADDR` | Propose and sign a settlement or dispute payout |
 | `pls spend start` / `sign` `--max-fee-percent N` | Fee limit as a share of the collateral (default 10; minimum 1 sat/vB enforced) |
 | `pls spend list` / `sign` / `broadcast` | List proposals, co-sign, and broadcast completed PSBTs |
-| `pls wot rate` / `show [--to] <npub>` | Publish and inspect Web of Trust reputation ratings |
+| `pls wot rate` / `show [--to] <id>` | Publish and inspect Web of Trust reputation ratings |
 | `pls msg send` / `inbox [--new --wait S]` | Encrypted NIP-04 DMs with byte-exact file attachments |
 | `pls market post` / `list` / `close` | Marketplace offers, requests, and arbitrator listings (NIP-99 on Nostr; BIP-340 `pls-market/1` with `--via ghostly`) |
 
@@ -84,9 +102,9 @@ All parties must hold the exact byte-identical `deal.txt` file:
 # 1. Maker publishes the request
 pls --json contract request \
   --document deal.txt \
-  --client npub1alice... \
-  --client npub1bob... \
-  --arbitrator npub1arb... \
+  --client <client_a_id> \
+  --client <client_b_id> \
+  --arbitrator <referee_id> \
   --quorum 1
 
 # 2. Every party approves
