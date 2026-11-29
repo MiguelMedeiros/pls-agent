@@ -128,7 +128,7 @@ pub async fn run(
 
     let signed_contract = if via_ghostly {
         let escrow_net = normalize_escrow_network(&args.network)?.to_string();
-        let loopback = gcfg.chat.is_none();
+        let loopback = args.offline || gcfg.chat.is_none();
         let mock_dir = work_dir.join("ghostly-loopback");
         if loopback {
             let _ = fs::remove_file(mock_dir.join("mock-state.json"));
@@ -140,10 +140,11 @@ pub async fn run(
         } else {
             gcfg.bin.clone()
         };
-        let target_chat = gcfg
-            .chat
-            .clone()
-            .unwrap_or_else(|| "grp_practice".to_string());
+        let target_chat = if loopback {
+            "grp_practice".to_string()
+        } else {
+            gcfg.chat.clone().unwrap()
+        };
 
         let cfg_for = |prof: &str| GhostlyConfig {
             bin: shim_bin.clone(),
