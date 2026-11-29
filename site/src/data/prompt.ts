@@ -3,9 +3,9 @@ export type Mode = "practice" | "real";
 /** The message a person pastes into their terminal-capable AI. The last steps depend on the money they start with. */
 const SETUP = `Set yourself up as my personal agreements assistant using Private Law Society (PLS), and run the setup end to end right now without stopping halfway:
 
-1. Install the pls CLI (prebuilt binary, falls back to Cargo if needed):
+1. Install or update the pls CLI (prebuilt binary, falls back to Cargo if needed):
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-pls keys --help >/dev/null 2>&1 || curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
+pls status --help >/dev/null 2>&1 || curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
 
 2. Save this skill and follow it from now on (Claude Code: ~/.claude/skills/pls/SKILL.md, or your local skills folder):
 https://miguelmedeiros.github.io/pls-agent/skill.md

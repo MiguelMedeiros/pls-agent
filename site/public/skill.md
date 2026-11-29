@@ -46,7 +46,7 @@ the whole setup and first demonstration end to end without stopping halfway**:
 
 ```bash
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-pls keys --help >/dev/null 2>&1 || curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
+pls status --help >/dev/null 2>&1 || curl -fsSL https://miguelmedeiros.github.io/pls-agent/install.sh | sh
 pls --json status --init 2>/dev/null || pls --json keys init
 ```
 

@@ -500,9 +500,9 @@ pub async fn invite(args: InviteArgs, gcfg: &GhostlyConfig) -> Result<(Value, St
 
     let counterparty_prompt = format!(
         "Help me review and respond to a 3-key protected agreement using Private Law Society (PLS):\n\n\
-         1. Install the pls CLI if needed:\n\
+         1. Install or update the pls CLI if needed:\n\
          export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"\n\
-         pls keys --help >/dev/null 2>&1 || curl -fsSL {INSTALL_URL} | sh\n\n\
+         pls status --help >/dev/null 2>&1 || curl -fsSL {INSTALL_URL} | sh\n\n\
          2. Save and follow the PLS agent skill: {SKILL_URL}\n\n\
          3. Initialize my local setup quietly (keep technical IDs internal and speak plain human language):\n\
          pls --json status --init 2>/dev/null || pls --json keys init\n\n\
