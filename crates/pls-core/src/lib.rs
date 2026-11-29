@@ -11,5 +11,6 @@ pub mod protocol;
 pub mod social;
 pub mod spend;
 pub mod wallet;
+pub mod wisp208;
 
 pub use nostr;

@@ -62,6 +62,36 @@ pub struct Plan {
 /// A fee above this share of the collateral usually means money left without an output.
 pub const DEFAULT_MAX_FEE_PERCENT: f64 = 10.0;
 
+/// Standard Bitcoin relay dust floor enforced across all spend outputs.
+pub const DUST_FLOOR_SATS: u64 = 546;
+
+/// Rejects any output below 546 sats or below its scriptPubKey's minimal non-dust threshold.
+pub fn check_output_dust(spk: &bitcoin::ScriptBuf, sats: u64) -> Result<()> {
+    let min_sats = DUST_FLOOR_SATS.max(spk.minimal_non_dust().to_sat());
+    if sats < min_sats {
+        bail!("dust_amount: output of {sats} sats is below the {min_sats}-sat dust minimum");
+    }
+    Ok(())
+}
+
+/// Rejects non-standard / anyone-can-spend output scripts (such as BIP-431 `P2A` or unknown witness versions)
+/// and enforces the dust floor.
+fn check_output_script(
+    spk: &bitcoin::ScriptBuf,
+    network: bitcoin::Network,
+    sats: u64,
+) -> Result<()> {
+    let addr = Address::from_script(spk, network).map_err(|e| {
+        anyhow!("unsupported_address_type: output script is not a standard address: {e}")
+    })?;
+    if !crate::wallet::is_allowed_payout_address_type(addr.address_type()) {
+        bail!(
+            "unsupported_address_type: output address {addr} must be P2PKH, P2SH, P2WPKH, P2WSH, or P2TR"
+        );
+    }
+    check_output_dust(spk, sats)
+}
+
 /// What a set of PSBTs does, for the user to read before signing.
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
@@ -193,24 +223,30 @@ pub fn start(
     if leaves.is_empty() {
         bail!("your key is not in this contract's multisig");
     }
+    if !(plan.max_fee_percent > 0.0 && plan.max_fee_percent <= 100.0) {
+        bail!("--max-fee-percent must be above 0 and at most 100");
+    }
+    let net = btc_network(&contract.collateral.network)?;
     let total: u64 = utxos.iter().map(|u| u.value).sum();
     let fixed: u64 = plan.pay.iter().map(|(_, v)| v).sum();
 
-    let mut outs: Vec<TxOut> = plan
-        .pay
-        .iter()
-        .map(|(a, v)| TxOut {
+    let mut outs: Vec<TxOut> = Vec::with_capacity(plan.pay.len() + 1);
+    for (a, v) in &plan.pay {
+        let spk = a.script_pubkey();
+        check_output_script(&spk, net, *v)?;
+        outs.push(TxOut {
             value: Amount::from_sat(*v),
-            script_pubkey: a.script_pubkey(),
-        })
-        .collect();
+            script_pubkey: spk,
+        });
+    }
 
     if let Some(rest) = &plan.rest_to {
+        let rest_spk = rest.script_pubkey();
         // Size with the largest leaf, so every PSBT carries the same outputs.
         let mut probe = outs.clone();
         probe.push(TxOut {
             value: Amount::from_sat(0),
-            script_pubkey: rest.script_pubkey(),
+            script_pubkey: rest_spk.clone(),
         });
         let mut vsize: f64 = 0.0;
         for leaf in &leaves {
@@ -223,15 +259,13 @@ pub fn start(
             vsize = vsize.max(estimate_vsize(&p, &probe));
         }
         let fee = (vsize * plan.fee_rate).ceil() as u64;
-        let left = total
-            .checked_sub(fixed + fee)
-            .filter(|v| *v >= 330)
-            .ok_or_else(|| {
-                anyhow!("collateral {total} sats does not cover payments {fixed} plus fee {fee}")
-            })?;
+        let left = total.checked_sub(fixed + fee).ok_or_else(|| {
+            anyhow!("collateral {total} sats does not cover payments {fixed} plus fee {fee}")
+        })?;
+        check_output_script(&rest_spk, net, left)?;
         outs.push(TxOut {
             value: Amount::from_sat(left),
-            script_pubkey: rest.script_pubkey(),
+            script_pubkey: rest_spk,
         });
     } else if fixed > total {
         bail!("payments {fixed} sats exceed the collateral {total} sats");
@@ -346,10 +380,12 @@ pub fn validate(
     let m = contract_multisig(contract)?;
     let collateral_spk = m.address().script_pubkey();
     let leaves = m.scripts();
+    let secp = Secp256k1::verification_only();
     let mut out = Vec::new();
     for meta in metas {
         let psbt = parse_psbt(&meta.psbt_hex)?;
         let keys = meta_keys(meta)?;
+        let mut prevouts = Vec::with_capacity(psbt.inputs.len());
         for input in &psbt.inputs {
             let wu = input
                 .witness_utxo
@@ -369,10 +405,43 @@ pub fn validate(
             if leaf.combination != keys {
                 bail!("a PSBT's listed keys do not match its script");
             }
+            prevouts.push(wu.clone());
+        }
+        if psbt.inputs.is_empty() {
+            bail!("PSBT has no inputs");
+        }
+        let mut cache = SighashCache::new(&psbt.unsigned_tx);
+        for (i, input) in psbt.inputs.iter().enumerate() {
+            let (_, (script, ver)) = input.tap_scripts.iter().next().unwrap();
+            let leaf = TapLeafHash::from_script(script, *ver);
+            let sighash = cache.taproot_script_spend_signature_hash(
+                i,
+                &Prevouts::All(&prevouts),
+                leaf,
+                TapSighashType::Default,
+            )?;
+            let msg = Message::from_digest(sighash.to_byte_array());
+            for ((sig_key, sig_leaf), tap_sig) in &input.tap_script_sigs {
+                if *sig_leaf != leaf || !keys.contains(sig_key) {
+                    bail!("a PSBT carries a signature for a key or leaf outside its path");
+                }
+                if tap_sig.sighash_type != TapSighashType::Default {
+                    bail!("only TapSighashType::Default (0x00) is permitted in PSBT signatures");
+                }
+                secp.verify_schnorr(&tap_sig.signature, &msg, sig_key)
+                    .map_err(|_| anyhow!("invalid tapscript signature from {sig_key}"))?;
+            }
         }
         out.push((psbt, keys));
     }
+    let net = btc_network(&contract.collateral.network)?;
     let first = &out[0].0.unsigned_tx;
+    if first.output.is_empty() {
+        bail!("PSBT has no outputs");
+    }
+    for tx_out in &first.output {
+        check_output_script(&tx_out.script_pubkey, net, tx_out.value.to_sat())?;
+    }
     for (p, _) in &out {
         let t = &p.unsigned_tx;
         if t.output != first.output || t.lock_time != first.lock_time {

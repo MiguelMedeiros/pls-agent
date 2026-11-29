@@ -41,7 +41,7 @@ https://miguelmedeiros.github.io/pls-agent/skill.md
 Start in practice mode: use testnet (test coins with no value) until I tell you to switch to real bitcoin. Never move money, sign or publish without my explicit yes.
 ```
 
-> **Non-custodial & safe by default:** runs on `bitcoin_testnet` out of the box (with `bitcoin_signet` for 30s Mutinynet practice blocks), includes a zero-coin `pls demo` solo walkthrough, previews every spend first, and requires `--confirm` after your explicit approval.
+> **Non-custodial & safe by default:** runs on `bitcoin_testnet` out of the box (with `bitcoin_signet` / `mutinynet` for 30s practice blocks), supports both Nostr coordination and native **Ghostly P2P/group escrow cards** (`pls --via ghostly`, WISP 208, Testnet/Signet only), includes a zero-coin `pls demo` solo walkthrough, previews every spend first, and requires `--confirm` (or a human `--owner-chat` button tap) before moving funds.
 
 ## What's inside
 
