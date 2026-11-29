@@ -49,8 +49,9 @@ test contract** without already having a real counterparty and arbitrator `npub`
 the built-in 3-party walkthrough right away:
 
 ```bash
-pls --json demo               # live over Nostr relays + testnet explorer (~15s)
-pls --json demo --offline     # purely local if offline (<1s)
+pls --json demo                        # live over Nostr relays + testnet explorer (~15s)
+pls --json --via ghostly demo --offline # 3-party WISP 208 Ghostly card + buttons (<1s)
+pls --json demo --offline              # purely local if offline (<1s)
 ```
 
 `pls demo` keeps the user's real key as **You (Buyer)**, creates two local
@@ -303,6 +304,50 @@ sats means the spend went through.
 Offer to rate the counterparty: `pls --json wot rate --to npub1... --positive
 --done-business --text "..."`. Leave out `--positive` for a negative rating.
 Ratings are public and permanent, so get the user's yes on the text.
+
+## Native Ghostly P2P & Group Escrow (`--via ghostly`, WISP 208)
+
+When coordinating inside a **Ghostly** 1:1 chat or 3-party group (via the `ghostly`
+CLI), pass `--via ghostly --chat <chat-or-group>` so contracts, live status cards
+(`kind: "escrow"`), WISP 406 action buttons, and file attachments travel over
+Ghostly's authenticated E2EE sessions with **zero public Nostr relay traffic**.
+Ghostly escrow is restricted to **Testnet / Signet / Mutinynet only**
+(`ESCROW_MAINNET_ENABLED = false`; `bitcoin`/`mainnet` is refused).
+
+```bash
+# 1. Buyer posts the live Escrow Card + Join buttons in the Ghostly chat/group
+pls --json --via ghostly --chat <group_id> propose \
+  --title "Fix flaky WebRTC ICE test" \
+  --amount 50000 \
+  --document deal.txt \
+  --network mutinynet
+
+# 2. Seller and Arbitrator bind their keys, verify recomputed tb1p... safe, and sign
+pls --json --via ghostly --chat <group_id> join --escrow <esc_id> --role seller --document deal.txt
+pls --json --via ghostly --chat <group_id> join --escrow <esc_id> --role arbitrator --document deal.txt
+
+# 3. Watch role completion, 0-conf mempool -> confirmed UTXOs, and WISP 406 button presses
+pls --json --via ghostly --chat <group_id> watch --escrow <esc_id> --until joined --timeout 60
+
+# 4. Fund verified safe (or request human WISP 406 Approve/Reject in --owner-chat)
+pls --json --via ghostly --chat <group_id> --owner-chat <owner_chat> fund --escrow <esc_id>
+pls --json --via ghostly --chat <group_id> watch --escrow <esc_id> --until funded_confirmed --timeout 120
+
+# 5. Settle cooperatively (release to Seller or refund to Buyer) or arbitrate a dispute
+pls --json --via ghostly --chat <group_id> release --escrow <esc_id> --delivery patch.diff --confirm
+pls --json --via ghostly --chat <group_id> refund --escrow <esc_id> --confirm
+pls --json --via ghostly --chat <group_id> dispute --escrow <esc_id> --reason "Tests fail" --evidence ci.log
+pls --json --via ghostly --chat <group_id> arbitrate --escrow <esc_id> --award buyer --confirm
+```
+
+- **Human-in-the-loop owner gate (`--owner-chat <chat>`):** When `--owner-chat` is
+  set (default `--auto-approve-sats 0`), `fund`, `release`, `refund`, and
+  `arbitrate` post an `Approve` / `Reject` button prompt to your private 1:1 chat
+  with your human owner and wait for their tap before broadcasting or signing.
+  Peer messages in the untrusted escrow chat or group never satisfy this gate.
+- **Zero blind trust:** `pls fund` independently recomputes the 2-of-3 Taproot
+  address from the verified `roleBindSig` and `contractSig` frames and refuses
+  (`address_mismatch`) if any peer tampered with the card's displayed address.
 
 ## Agent to agent
 

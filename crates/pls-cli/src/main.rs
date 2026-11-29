@@ -7,6 +7,7 @@
 mod demo;
 mod esplora;
 mod flow;
+mod ghostly;
 mod identity;
 mod money;
 mod relay;
@@ -53,6 +54,54 @@ struct Cli {
     #[arg(long, global = true, env = "PLS_ESPLORA")]
     esplora: Option<String>,
 
+    /// Coordination transport: nostr (default) or ghostly (WISP 208 E2EE cards & buttons).
+    #[arg(
+        long = "transport",
+        visible_alias = "via",
+        global = true,
+        default_value = "nostr",
+        env = "PLS_TRANSPORT"
+    )]
+    transport: String,
+
+    /// Ghostly 1:1 chat or 3-party group id when using `--via ghostly`.
+    #[arg(long, global = true, env = "PLS_GHOSTLY_CHAT")]
+    chat: Option<String>,
+
+    /// Dedicated 1:1 Ghostly chat with the human owner for WISP 406 spend/sign confirmation.
+    #[arg(long, global = true, env = "PLS_OWNER_CHAT")]
+    owner_chat: Option<String>,
+
+    /// Sats threshold below which `--owner-chat` auto-approves without prompting (default 0: always prompt).
+    #[arg(
+        long,
+        global = true,
+        default_value_t = 0,
+        env = "PLS_AUTO_APPROVE_SATS"
+    )]
+    auto_approve_sats: u64,
+
+    /// Seconds to wait for owner WISP 406 button press in `--owner-chat` (0 returns pending_owner_approval).
+    #[arg(
+        long,
+        global = true,
+        default_value_t = 120,
+        env = "PLS_APPROVAL_TIMEOUT"
+    )]
+    approval_timeout: u64,
+
+    /// Path to the `ghostly` CLI binary.
+    #[arg(long, global = true, default_value = "ghostly", env = "GHOSTLY_BIN")]
+    ghostly_bin: String,
+
+    /// Ghostly profile name passed as `--profile` to `ghostly`.
+    #[arg(long, global = true, env = "GHOSTLY_PROFILE")]
+    ghostly_profile: Option<String>,
+
+    /// Ghostly home directory passed as `--home` to `ghostly`.
+    #[arg(long, global = true, env = "GHOSTLY_HOME")]
+    ghostly_home: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -61,6 +110,28 @@ struct Cli {
 enum Command {
     /// Run a complete 3-party practice deal (You, Ana, and Leo) in seconds, no counterparty needed.
     Demo(demo::DemoArgs),
+    /// Propose a WISP 208 2-of-3 Taproot escrow card + Join buttons in a Ghostly chat or group.
+    Propose(ghostly::ProposeArgs),
+    /// Join a Ghostly escrow as Seller or Arbitrator, verify the Taproot safe locally, and sign.
+    Join(ghostly::JoinArgs),
+    /// Fund a verified Ghostly 2-of-3 Taproot escrow safe (Testnet/Signet only).
+    Fund(ghostly::FundArgs),
+    /// Watch Esplora confirmations and WISP 406 button presses, updating the Ghostly card in place.
+    Watch(ghostly::WatchArgs),
+    /// Cooperatively release Ghostly escrow collateral to Seller (1/2 propose or 2/2 broadcast).
+    Release(ghostly::ReleaseArgs),
+    /// Cooperatively refund Ghostly escrow collateral to Buyer (1/2 propose or 2/2 broadcast).
+    Refund(ghostly::RefundArgs),
+    /// Open a Ghostly escrow dispute with SHA-256 pinned evidence attachments.
+    Dispute(ghostly::DisputeArgs),
+    /// Arbitrate a disputed Ghostly escrow (award Buyer, award Seller, or custom split).
+    Arbitrate(ghostly::ArbitrateArgs),
+    /// Internal loopback Ghostly CLI simulator used by `pls demo --via ghostly`.
+    #[command(name = "__mock-ghostly", hide = true)]
+    MockGhostly {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Your identity: one key for Nostr, signing and collateral (override secret via $PLS_NSEC).
     #[command(subcommand)]
     Keys(KeysCmd),
@@ -219,6 +290,21 @@ fn out(data: Value, text: impl Into<String>) -> Result<Output> {
 
 #[tokio::main]
 async fn main() {
+    let raw_argv: Vec<String> = std::env::args().collect();
+    if raw_argv.get(1).map(|s| s.as_str()) == Some("__mock-ghostly") {
+        match ghostly::mock_ghostly_exec(&raw_argv[2..]) {
+            Ok(v) => println!("{}", serde_json::to_string(&v).unwrap()),
+            Err(e) => {
+                println!(
+                    "{}",
+                    json!({ "error": { "code": "bad_request", "message": format!("{e:#}") } })
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let cli = Cli::parse();
     let json = cli.json;
     match run(cli).await {
@@ -248,34 +334,123 @@ async fn run(cli: Cli) -> Result<Output> {
     if let Some(h) = cli.home {
         identity::set_home(h);
     }
+    let transport = cli.transport.trim().to_ascii_lowercase();
+    if !matches!(transport.as_str(), "nostr" | "ghostly") {
+        bail!("unknown --transport / --via `{transport}`; expected `nostr` or `ghostly`");
+    }
+    let via_ghostly = transport == "ghostly";
+    let gcfg = ghostly::GhostlyConfig {
+        bin: cli.ghostly_bin,
+        profile: cli.ghostly_profile,
+        ghostly_home: cli.ghostly_home,
+        chat: cli.chat,
+        owner_chat: cli.owner_chat,
+        auto_approve_sats: cli.auto_approve_sats,
+        approval_timeout_secs: cli.approval_timeout,
+    };
+
     match cli.command {
-        Command::Demo(args) => demo::run(args, &cli.relays, cli.esplora.as_deref())
+        Command::Demo(args) => demo::run(
+            args,
+            via_ghostly,
+            &gcfg,
+            &cli.relays,
+            cli.esplora.as_deref(),
+        )
+        .await
+        .map(|(d, t)| Output { data: d, text: t }),
+        Command::Propose(args) => ghostly::propose(args, &gcfg)
             .await
             .map(|(d, t)| Output { data: d, text: t }),
+        Command::Join(args) => ghostly::join(args, &gcfg, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Fund(args) => ghostly::fund(args, &gcfg, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Watch(args) => ghostly::watch(args, &gcfg, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Release(args) => ghostly::release(args, &gcfg, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Refund(args) => ghostly::refund(args, &gcfg, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Dispute(args) => ghostly::dispute(args, &gcfg)
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Arbitrate(args) => ghostly::arbitrate(args, &gcfg, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::MockGhostly { args } => {
+            let v = ghostly::mock_ghostly_exec(&args)?;
+            out(v.clone(), serde_json::to_string(&v)?)
+        }
         Command::Keys(cmd) => keys(cmd),
         Command::Doc(DocCmd::Hash { file }) => {
             let h = file_hash(&file)?;
             out(json!({ "file": file, "fileHash": h }), h)
         }
-        Command::Contract(cmd) => contract(cmd, &cli.relays, cli.esplora.as_deref()).await,
+        Command::Contract(cmd) => {
+            if via_ghostly
+                && matches!(
+                    cmd,
+                    ContractCmd::Request { .. }
+                        | ContractCmd::Fetch { .. }
+                        | ContractCmd::Approve { .. }
+                )
+            {
+                bail!(
+                    "public Nostr relays are disabled when --via ghostly is set; use `pls --via ghostly --chat <chat> propose`, `join`, and `watch`"
+                );
+            }
+            contract(cmd, &cli.relays, cli.esplora.as_deref()).await
+        }
         Command::Wallet(cmd) => money::wallet(cmd, cli.esplora.as_deref())
             .await
             .map(|(d, t)| Output { data: d, text: t }),
         Command::Collateral(cmd) => money::collateral(cmd, cli.esplora.as_deref())
             .await
             .map(|(d, t)| Output { data: d, text: t }),
-        Command::Spend(cmd) => money::spend(cmd, &cli.relays, cli.esplora.as_deref())
-            .await
-            .map(|(d, t)| Output { data: d, text: t }),
-        Command::Wot(cmd) => money::wot(cmd, &cli.relays)
-            .await
-            .map(|(d, t)| Output { data: d, text: t }),
-        Command::Msg(cmd) => social::msg(cmd, &cli.relays)
-            .await
-            .map(|(d, t)| Output { data: d, text: t }),
-        Command::Market(cmd) => social::market(cmd, &cli.relays)
-            .await
-            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Spend(cmd) => {
+            if via_ghostly {
+                bail!(
+                    "public Nostr relays are disabled when --via ghostly is set; use `pls --via ghostly --chat <chat> release`, `refund`, `dispute`, or `arbitrate`"
+                );
+            }
+            money::spend(cmd, &cli.relays, cli.esplora.as_deref())
+                .await
+                .map(|(d, t)| Output { data: d, text: t })
+        }
+        Command::Wot(cmd) => {
+            if via_ghostly {
+                bail!("wot uses public Nostr relays, which are disabled when --via ghostly is set");
+            }
+            money::wot(cmd, &cli.relays)
+                .await
+                .map(|(d, t)| Output { data: d, text: t })
+        }
+        Command::Msg(cmd) => {
+            if via_ghostly {
+                bail!(
+                    "Nostr NIP-04 DMs are disabled when --via ghostly is set; Ghostly chats carry terms and attachments natively"
+                );
+            }
+            social::msg(cmd, &cli.relays)
+                .await
+                .map(|(d, t)| Output { data: d, text: t })
+        }
+        Command::Market(cmd) => {
+            if via_ghostly {
+                bail!(
+                    "Nostr NIP-99 listings are disabled when --via ghostly is set; propose deals directly in your Ghostly chat or group"
+                );
+            }
+            social::market(cmd, &cli.relays)
+                .await
+                .map(|(d, t)| Output { data: d, text: t })
+        }
     }
 }
 

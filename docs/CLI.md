@@ -24,11 +24,26 @@ Every command accepts `--json` and prints a single structured JSON object (`{"ok
 Testing by yourself with no counterparty or test coins yet? Run:
 
 ```bash
-pls demo              # live over Nostr relays + testnet explorer (~15s)
-pls demo --offline    # purely local (<1s)
+pls demo                           # live over Nostr relays + testnet explorer (~15s)
+pls --via ghostly demo --offline   # 3-party WISP 208 Ghostly escrow card + buttons (<1s)
+pls demo --offline                 # purely local (<1s)
 ```
 
-`pls demo` creates two throwaway practice personas (`ana` and `leo` in `~/.pls/demo/`), signs a 2-of-3 Taproot contract with your key, generates a live `join_url` for the PLS web app, and verifies all three 2-of-3 Taproot spending paths (settlement, refund, and arbitrator split).
+`pls demo` creates two throwaway practice personas (`ana` and `leo` in `~/.pls/demo/`), signs a 2-of-3 Taproot contract with your key, generates a live `join_url` (or WISP 208 Ghostly escrow card when `--via ghostly` is set), and verifies all three 2-of-3 Taproot spending paths (settlement, refund, and arbitrator split).
+
+## Native Ghostly P2P Transport (`--via ghostly`, WISP 208)
+
+Pass `--via ghostly --chat <chat-or-group>` (with optional `--ghostly-profile <name>`, `--ghostly-bin <path>`, and `--owner-chat <1on1-owner-chat>`) to run 2-of-3 Taproot escrows inside Ghostly 1:1 chats and 3-party groups with live in-place status cards and WISP 406 buttons, zero public Nostr relay traffic, and strict Testnet/Signet enforcement (`mutinynet`, `signet`, `testnet`, `testnet4`, `regtest`):
+
+```bash
+pls --json --via ghostly --chat <group> propose --title "Audit PR" --amount 50000 --document deal.txt --network mutinynet
+pls --json --via ghostly --chat <group> join --escrow <esc_id> --role seller --document deal.txt
+pls --json --via ghostly --chat <group> join --escrow <esc_id> --role arbitrator --document deal.txt
+pls --json --via ghostly --chat <group> watch --escrow <esc_id> --until joined --timeout 60
+pls --json --via ghostly --chat <group> --owner-chat <owner_chat> fund --escrow <esc_id>
+pls --json --via ghostly --chat <group> watch --escrow <esc_id> --until funded_confirmed --timeout 120
+pls --json --via ghostly --chat <group> release --escrow <esc_id> --delivery report.md --confirm
+```
 
 ## Commands
 

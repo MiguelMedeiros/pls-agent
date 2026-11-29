@@ -1,10 +1,7 @@
 //! `pls demo`: a complete 3-party practice walkthrough for solo testing.
 //!
-//! Creates two local practice counterparts (Ana as seller, Leo as arbitrator)
-//! alongside the user's key, negotiates and signs a real contract (over Nostr
-//! by default, or locally with `--offline`), verifies all three 2-of-3 Taproot
-//! spending paths, and leaves `deal.txt`, `contract.json`, and the practice
-//! profiles on disk so the user or AI can keep experimenting right away.
+//! Supports both Nostr coordination (default, or `--offline`) and native
+//! Ghostly WISP 208 P2P/group escrow cards (`pls demo --via ghostly`).
 
 use std::collections::{btree_map::Entry, BTreeMap};
 use std::fs;
@@ -18,16 +15,18 @@ use pls_core::protocol::WEB_JOIN_URL;
 use pls_core::social::{self, Attachment, Message};
 use pls_core::spend::{self, Plan};
 use pls_core::wallet::{self, Utxo};
+use pls_core::wisp208::{normalize_escrow_network, to_pls_network, EscrowRole, EscrowState};
 use serde_json::{json, Value};
 
 use crate::esplora::Esplora;
+use crate::ghostly::{self, GhostlyCli, GhostlyConfig, JoinArgs, ProposeArgs, WatchArgs};
 use crate::identity::{self, Identity};
 use crate::relay::Relays;
 use crate::{file_hash, flow, money};
 
 #[derive(Args)]
 pub struct DemoArgs {
-    /// Practice network: bitcoin_testnet (default, web-app compatible) or bitcoin_signet (Mutinynet, 30s blocks).
+    /// Practice network: bitcoin_testnet (default), bitcoin_signet / mutinynet (30s blocks), or regtest.
     #[arg(long, default_value = "bitcoin_testnet")]
     pub network: String,
     /// Run locally without touching Nostr relays or a block explorer.
@@ -50,10 +49,18 @@ fn load_or_create_persona(dir: &Path) -> Result<Identity> {
 
 pub async fn run(
     args: DemoArgs,
+    via_ghostly: bool,
+    gcfg: &GhostlyConfig,
     relay_urls: &[String],
     esplora_url: Option<&str>,
 ) -> Result<(Value, String)> {
-    pls_core::multisig::btc_network(&args.network)?;
+    let pls_network = if via_ghostly {
+        let norm = normalize_escrow_network(&args.network)?;
+        to_pls_network(norm)?.to_string()
+    } else {
+        pls_core::multisig::btc_network(&args.network)?;
+        args.network.clone()
+    };
 
     let base_home = identity::home()?;
     let work_dir = args.dir.unwrap_or_else(|| base_home.join("demo"));
@@ -81,7 +88,7 @@ pub async fn run(
          Buyer (You): {npub_you}\n\
          Seller (Ana): {npub_ana}\n\
          Arbitrator (Leo): {npub_leo} (quorum 1)\n\
-         Work: one original haiku about Bitcoin, delivered by `pls msg`.\n\
+         Work: one original haiku about Bitcoin.\n\
          Deadline: 24 hours after all 3 parties sign.\n\
          Collateral: Buyer locks 8500 sats (price); Seller locks 5000 sats (guarantee). Total: 13500 sats.\n\
          Ending 1 (delivered as agreed): Seller receives 13500 sats minus miner fee.\n\
@@ -96,14 +103,191 @@ pub async fn run(
         clients: vec![you.pubkey_hex(), ana.pubkey_hex()],
         arbitrators: vec![leo.pubkey_hex()],
         quorum: 1,
-        network: args.network.clone(),
+        network: pls_network.clone(),
     })?;
 
     let contract_path = work_dir.join("contract.json");
     let mut nostr_info = json!({ "used": false });
+    let mut ghostly_info = json!({ "used": false });
     let mut onchain_info = json!({ "checked": false });
 
-    let signed_contract = if args.offline {
+    let signed_contract = if via_ghostly {
+        let escrow_net = normalize_escrow_network(&args.network)?.to_string();
+        let loopback = gcfg.chat.is_none();
+        let mock_dir = work_dir.join("ghostly-loopback");
+        if loopback {
+            let _ = fs::remove_file(mock_dir.join("mock-state.json"));
+        }
+        let shim_bin = if loopback {
+            ghostly::create_loopback_ghostly_shim(&mock_dir)?
+                .to_string_lossy()
+                .to_string()
+        } else {
+            gcfg.bin.clone()
+        };
+        let target_chat = gcfg
+            .chat
+            .clone()
+            .unwrap_or_else(|| "grp_practice".to_string());
+
+        let cfg_for = |prof: &str| GhostlyConfig {
+            bin: shim_bin.clone(),
+            profile: if loopback {
+                Some(prof.to_string())
+            } else {
+                gcfg.profile.clone()
+            },
+            ghostly_home: if loopback {
+                Some(mock_dir.clone())
+            } else {
+                gcfg.ghostly_home.clone()
+            },
+            chat: Some(target_chat.clone()),
+            owner_chat: None,
+            auto_approve_sats: 0,
+            approval_timeout_secs: 0,
+        };
+
+        let you_cfg = cfg_for("you");
+        let ana_cfg = cfg_for("ana");
+        let leo_cfg = cfg_for("leo");
+
+        let (prop_val, _) = ghostly::propose_as(
+            &you,
+            ProposeArgs {
+                title: "Original Bitcoin haiku".into(),
+                amount: 8_500,
+                seller_bond: 5_000,
+                document: deal_path.clone(),
+                network: escrow_net.clone(),
+                collateral_type: "taproot-v0".into(),
+                timelock_blocks: 0,
+                min_confirmations: 1,
+                seller_peer: "*".into(),
+                arbitrator_peer: "*".into(),
+                payout_address: None,
+                target_chat: Some(target_chat.clone()),
+            },
+            &you_cfg,
+        )
+        .await?;
+        let escrow_id = prop_val["escrow_id"].as_str().unwrap().to_string();
+        let card_msg_id = prop_val["card_msg_id"].as_str().unwrap().to_string();
+
+        if loopback {
+            let _ = GhostlyCli::new(&ana_cfg).run_json(&[
+                "button",
+                "press",
+                &target_chat,
+                &card_msg_id,
+                "join_seller",
+            ]);
+            let _ = GhostlyCli::new(&leo_cfg).run_json(&[
+                "button",
+                "press",
+                &target_chat,
+                &card_msg_id,
+                "join_arbitrator",
+            ]);
+        }
+
+        // Use offline esplora_url skip (`Some("http://127.0.0.1:9")` fails gracefully without stalling) when `--offline`.
+        let demo_esplora = if args.offline {
+            Some("http://127.0.0.1:9")
+        } else {
+            esplora_url
+        };
+
+        ghostly::join_as(
+            &ana,
+            JoinArgs {
+                escrow: escrow_id.clone(),
+                role: EscrowRole::Seller,
+                document: deal_path.clone(),
+                payout_address: None,
+                out: None,
+                shared_address: true,
+            },
+            &ana_cfg,
+            demo_esplora,
+        )
+        .await?;
+
+        ghostly::join_as(
+            &leo,
+            JoinArgs {
+                escrow: escrow_id.clone(),
+                role: EscrowRole::Arbitrator,
+                document: deal_path.clone(),
+                payout_address: None,
+                out: None,
+                shared_address: true,
+            },
+            &leo_cfg,
+            demo_esplora,
+        )
+        .await?;
+
+        // Ana attaches her 3-party contractSig now that Leo's key is bound.
+        ghostly::join_as(
+            &ana,
+            JoinArgs {
+                escrow: escrow_id.clone(),
+                role: EscrowRole::Seller,
+                document: deal_path.clone(),
+                payout_address: None,
+                out: None,
+                shared_address: true,
+            },
+            &ana_cfg,
+            demo_esplora,
+        )
+        .await?;
+
+        // Buyer's `watch` auto-attaches Buyer's contractSig and edits the card to `joined` (`Ready to Fund`)!
+        let (watch_val, _) = ghostly::watch_as(
+            Some(&you),
+            WatchArgs {
+                escrow: escrow_id.clone(),
+                until: Some(EscrowState::Joined),
+                stop_on_button: false,
+                timeout: 5,
+                poll_ms: 200,
+            },
+            &you_cfg,
+            demo_esplora,
+        )
+        .await?;
+
+        // Export canonical `contract.json` from the verified Ghostly join!
+        ghostly::join_as(
+            &you,
+            JoinArgs {
+                escrow: escrow_id.clone(),
+                role: EscrowRole::Buyer,
+                document: deal_path.clone(),
+                payout_address: None,
+                out: Some(contract_path.clone()),
+                shared_address: true,
+            },
+            &you_cfg,
+            demo_esplora,
+        )
+        .await?;
+
+        let c = Contract::from_json(&fs::read_to_string(&contract_path)?)?;
+        ghostly_info = json!({
+            "used": true,
+            "loopback": loopback,
+            "chat": target_chat,
+            "escrow_id": escrow_id,
+            "card_msg_id": card_msg_id,
+            "state": watch_val["state"],
+            "button_presses": watch_val["button_presses"],
+            "card": watch_val["card"],
+        });
+        c
+    } else if args.offline {
         let mut sigs = BTreeMap::new();
         for p in [&you, &ana, &leo] {
             let (pk, sig) = unsigned.sign(&p.secret_bytes())?;
@@ -139,7 +323,6 @@ pub async fn run(
             }
             let fetched = flow::fetch(&relays, &you, &req_id, &doc_hash).await?;
             let mut sigs = fetched.signatures;
-            // Ensure immediate consistency even if a relay lags by a second on indexing kind 1971.
             for p in [&you, &ana, &leo] {
                 if let Entry::Vacant(e) = sigs.entry(p.pubkey_hex()) {
                     let (_, sig) = unsigned.sign(&p.secret_bytes())?;
@@ -169,7 +352,7 @@ pub async fn run(
         let (file, info) = res?;
         nostr_info = info;
 
-        match Esplora::new(&args.network, esplora_url) {
+        match Esplora::new(&pls_network, esplora_url) {
             Ok(esp) => match esp.balance(&unsigned.collateral.multisig_address).await {
                 Ok(b) => {
                     onchain_info = json!({
@@ -192,10 +375,8 @@ pub async fn run(
     let verification = signed_contract.verify(Some(&doc_hash))?;
     let contract_hash = file_hash(&contract_path)?;
 
-    // Dry-run all 3 film endings against a synthetic 13,500-sat practice UTXO to prove
-    // real 2-of-3 Taproot script-path signing and witness verification with 0 real sats.
-    let addr_you = wallet::address(&you.secret_bytes(), &args.network)?;
-    let addr_ana = wallet::address(&ana.secret_bytes(), &args.network)?;
+    let addr_you = wallet::address(&you.secret_bytes(), &pls_network)?;
+    let addr_ana = wallet::address(&ana.secret_bytes(), &pls_network)?;
     let fake_utxos = vec![Utxo {
         txid: "11".repeat(32),
         vout: 0,
@@ -253,12 +434,19 @@ pub async fn run(
     let split_sum = spend::summarize(&unsigned, &split_done)?;
     let split_tx = spend::finalize(&unsigned, &split_done)?;
 
-    let (net_label, faucet_hint) = money::network_info(&args.network);
+    let (net_label, faucet_hint) = money::network_info(&pls_network);
     let multisig_addr = &unsigned.collateral.multisig_address;
+    let mode_name = if via_ghostly {
+        "ghostly_wisp208"
+    } else if args.offline {
+        "offline"
+    } else {
+        "live_nostr"
+    };
 
     let data = json!({
-        "mode": if args.offline { "offline" } else { "live_nostr" },
-        "network": args.network,
+        "mode": mode_name,
+        "network": pls_network,
         "network_label": net_label,
         "using_user_key": using_user_key,
         "parties": {
@@ -281,6 +469,7 @@ pub async fn run(
             "multisig_address": multisig_addr,
         },
         "nostr": nostr_info,
+        "ghostly": ghostly_info,
         "collateral_onchain": onchain_info,
         "simulated_taproot_endings": {
             "ending_1_settlement_you_and_ana": {
@@ -302,18 +491,27 @@ pub async fn run(
         "faucet_hint": faucet_hint,
         "next_options": [
             "Play out interactive messages or disputes solo using `pls --home <dir>/ana ...` and `pls --home <dir>/leo ...`.",
-            "Fund your practice wallet address with test coins to run real on-chain `collateral deposit` and `spend` commands.",
-            "Start a real deal with another person or agent: ask for their npub (or share the join_url for the pls-bjp web app).",
+            "In Ghostly chats or 3-party groups, propose a live escrow card with `pls --via ghostly --chat <group> propose ...`.",
+            "Fund your practice wallet address with test coins to run real on-chain `collateral deposit` / `fund` and `release` commands.",
         ],
     });
 
-    let join_line = nostr_info["join_url"]
-        .as_str()
-        .map(|u| format!("Web app join URL:   {u}\n"))
-        .unwrap_or_default();
+    let transport_line = if via_ghostly {
+        format!(
+            "Ghostly escrow:   {} (chat/group {}, card {})\n",
+            ghostly_info["escrow_id"].as_str().unwrap_or(""),
+            ghostly_info["chat"].as_str().unwrap_or(""),
+            ghostly_info["card_msg_id"].as_str().unwrap_or("")
+        )
+    } else {
+        nostr_info["join_url"]
+            .as_str()
+            .map(|u| format!("Web app join URL: {u}\n"))
+            .unwrap_or_default()
+    };
 
     let text = format!(
-        "Practice deal completed ({net_label}).\n\n\
+        "Practice deal completed ({net_label}, transport: {mode_name}).\n\n\
          Parties:\n\
            You (Buyer):      {npub_you}\n\
            Ana (Seller):     {npub_ana} (--home {})\n\
@@ -322,15 +520,15 @@ pub async fn run(
            Document:         {} (sha256 {doc_hash})\n\
            Contract file:    {} (3/3 Schnorr signatures verified)\n\
            Multisig safe:    {multisig_addr}\n\
-         {join_line}\n\
+         {transport_line}\n\
          Verified 2-of-3 Taproot endings (13,500 practice sats):\n\
            1. Settlement (You + Ana): Ana gets {} sats (fee {} sats); Leo never needed\n\
            2. Refund (You + Leo):     You get {} sats back (fee {} sats)\n\
            3. Split (You + Leo):      Ana gets 6500 sats, You get {} sats (fee {} sats)\n\n\
          What you can do next:\n\
            - Interactive solo roleplay: ask your AI to act as Ana or Leo using `--home`.\n\
-           - Lock real test coins: send test sats to your wallet ({addr_you}) and run `pls collateral deposit`.\n\
-           - Make a deal with a friend: ask for their npub or invite them via https://pls-bjp.vercel.app",
+           - Live Ghostly escrow card: run `pls --via ghostly --chat <chat|group> propose ...`.\n\
+           - Lock real test coins: send test sats to your wallet ({addr_you}) and run `pls fund` / `pls collateral deposit`.",
         ana_home.display(),
         leo_home.display(),
         deal_path.display(),
