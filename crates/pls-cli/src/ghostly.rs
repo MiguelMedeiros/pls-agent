@@ -2777,7 +2777,7 @@ fn collect_verified_market_listings(
     }
 
     let mut items: Vec<(u64, usize, GhostlyMarketEnvelope)> = latest_by_key.into_values().collect();
-    items.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    items.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
     Ok(items.into_iter().map(|(_, seq, env)| (seq, env)).collect())
 }
 
