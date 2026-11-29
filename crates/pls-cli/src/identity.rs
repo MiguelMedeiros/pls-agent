@@ -114,7 +114,7 @@ pub fn save(id: &Identity, force: bool) -> Result<PathBuf> {
 /// Writes the identity file in `dir` with owner-only permissions.
 pub fn save_to(dir: &Path, id: &Identity, force: bool) -> Result<PathBuf> {
     let path = dir.join("identity.json");
-    if path.exists() && !force {
+    if fs::symlink_metadata(&path).is_ok() && !force {
         bail!("an identity already exists at {}; pass --force to replace it (the old key is lost unless backed up)", path.display());
     }
     if let Some(parent) = path.parent() {
@@ -125,26 +125,55 @@ pub fn save_to(dir: &Path, id: &Identity, force: bool) -> Result<PathBuf> {
         nsec: id.keys.secret_key().to_bech32()?,
     };
     let text = serde_json::to_string_pretty(&stored)?;
-    write_private(&path, &text)?;
+    write_private(&path, &text, force)?;
     Ok(path)
 }
 
 #[cfg(unix)]
-fn write_private(path: &PathBuf, text: &str) -> Result<()> {
+fn write_private(path: &PathBuf, text: &str, force: bool) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).mode(0o600);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    let mut f = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::anyhow!(
+                "an identity already exists at {}; pass --force to replace it (the old key is lost unless backed up)",
+                path.display()
+            )
+        } else {
+            e.into()
+        }
+    })?;
     f.write_all(text.as_bytes())?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &PathBuf, text: &str) -> Result<()> {
-    fs::write(path, text)?;
+fn write_private(path: &PathBuf, text: &str, force: bool) -> Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    let mut f = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::anyhow!(
+                "an identity already exists at {}; pass --force to replace it (the old key is lost unless backed up)",
+                path.display()
+            )
+        } else {
+            e.into()
+        }
+    })?;
+    f.write_all(text.as_bytes())?;
     Ok(())
 }

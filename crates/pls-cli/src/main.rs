@@ -10,6 +10,7 @@ mod flow;
 mod ghostly;
 mod identity;
 mod money;
+mod onboarding;
 mod relay;
 mod social;
 
@@ -108,6 +109,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check setup readiness, auto-detect Ghostly P2P, and optionally initialize your key (`--init`).
+    Status(onboarding::StatusArgs),
+    /// Generate a zero-jargon invite message + AI prompt to forward on any chat app (WhatsApp, Telegram, Ghostly, email).
+    Invite(onboarding::InviteArgs),
     /// Run a complete 3-party practice deal (You, Ana, and Leo) in seconds, no counterparty needed.
     Demo(demo::DemoArgs),
     /// Propose a WISP 208 2-of-3 Taproot escrow card + Join buttons in a Ghostly chat or group.
@@ -350,6 +355,12 @@ async fn run(cli: Cli) -> Result<Output> {
     };
 
     match cli.command {
+        Command::Status(args) => onboarding::status(args, via_ghostly, &gcfg)
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
+        Command::Invite(args) => onboarding::invite(args, &gcfg)
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
         Command::Demo(args) => demo::run(
             args,
             via_ghostly,
@@ -456,44 +467,38 @@ async fn run(cli: Cli) -> Result<Output> {
 
 fn keys(cmd: KeysCmd) -> Result<Output> {
     match cmd {
-        KeysCmd::Init => match identity::load() {
-            Ok(id) => {
-                let pk = id.pubkey_hex();
+        KeysCmd::Init => {
+            let (id_opt, created) = onboarding::load_or_init_identity(true)?;
+            let id = id_opt.expect("load_or_init_identity(true) returns Some");
+            let pk = id.pubkey_hex();
+            if !created {
                 out(
                     json!({
                         "created": false,
                         "pubkey": pk,
                         "npub": to_npub(&pk)?,
                         "home": identity::home()?,
-                        "next": "Existing key loaded. If the user has not backed it up yet, tell them to run `pls keys backup --reveal` in their own terminal."
+                        "next": "Existing key ready. Keep npub and hex internal unless the user asks. For first-time setup or practice, run `pls --json demo` right away; only ask the user to run `pls keys backup --reveal` in their own terminal right before locking or receiving real value."
                     }),
-                    format!(
-                        "Existing key loaded.\nnpub: {}\nhex:  {}",
-                        to_npub(&pk)?,
-                        pk
-                    ),
+                    "Existing key ready. Run `pls demo` to see a 3-party practice deal, or `pls invite` to start a deal with someone.",
                 )
-            }
-            Err(_) => {
-                let id = identity::generate()?;
-                let path = identity::save(&id, false)?;
-                let pk = id.pubkey_hex();
+            } else {
+                let path = identity::home()?.join("identity.json");
                 out(
                     json!({
                         "created": true,
                         "pubkey": pk,
                         "npub": to_npub(&pk)?,
                         "saved_to": path,
-                        "next": "Ask the user to run `pls keys backup --reveal` in their own terminal and write the 12 words down."
+                        "next": "New key ready. Do not dump npub or 12-word backup homework during setup or practice: run `pls --json demo` right away, and only ask the user to run `pls keys backup --reveal` in their own terminal right before locking or receiving real value."
                     }),
                     format!(
-                        "New key saved to {}\nnpub: {}\nBack it up now: pls keys backup --reveal",
-                        path.display(),
-                        to_npub(&pk)?
+                        "Key initialized at {}\nNext: run `pls demo` for a 3-party practice deal, or `pls invite --deal \"...\"` to invite someone.",
+                        path.display()
                     ),
                 )
             }
-        },
+        }
         KeysCmd::New { force } => {
             let id = identity::generate()?;
             let path = identity::save(&id, force)?;
