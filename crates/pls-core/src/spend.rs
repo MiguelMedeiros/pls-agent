@@ -74,6 +74,24 @@ pub fn check_output_dust(spk: &bitcoin::ScriptBuf, sats: u64) -> Result<()> {
     Ok(())
 }
 
+/// Rejects non-standard / anyone-can-spend output scripts (such as BIP-431 `P2A` or unknown witness versions)
+/// and enforces the dust floor.
+fn check_output_script(
+    spk: &bitcoin::ScriptBuf,
+    network: bitcoin::Network,
+    sats: u64,
+) -> Result<()> {
+    let addr = Address::from_script(spk, network).map_err(|e| {
+        anyhow!("unsupported_address_type: output script is not a standard address: {e}")
+    })?;
+    if !crate::wallet::is_allowed_payout_address_type(addr.address_type()) {
+        bail!(
+            "unsupported_address_type: output address {addr} must be P2PKH, P2SH, P2WPKH, P2WSH, or P2TR"
+        );
+    }
+    check_output_dust(spk, sats)
+}
+
 /// What a set of PSBTs does, for the user to read before signing.
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
@@ -208,13 +226,14 @@ pub fn start(
     if !(plan.max_fee_percent > 0.0 && plan.max_fee_percent <= 100.0) {
         bail!("--max-fee-percent must be above 0 and at most 100");
     }
+    let net = btc_network(&contract.collateral.network)?;
     let total: u64 = utxos.iter().map(|u| u.value).sum();
     let fixed: u64 = plan.pay.iter().map(|(_, v)| v).sum();
 
     let mut outs: Vec<TxOut> = Vec::with_capacity(plan.pay.len() + 1);
     for (a, v) in &plan.pay {
         let spk = a.script_pubkey();
-        check_output_dust(&spk, *v)?;
+        check_output_script(&spk, net, *v)?;
         outs.push(TxOut {
             value: Amount::from_sat(*v),
             script_pubkey: spk,
@@ -243,7 +262,7 @@ pub fn start(
         let left = total.checked_sub(fixed + fee).ok_or_else(|| {
             anyhow!("collateral {total} sats does not cover payments {fixed} plus fee {fee}")
         })?;
-        check_output_dust(&rest_spk, left)?;
+        check_output_script(&rest_spk, net, left)?;
         outs.push(TxOut {
             value: Amount::from_sat(left),
             script_pubkey: rest_spk,
@@ -415,12 +434,13 @@ pub fn validate(
         }
         out.push((psbt, keys));
     }
+    let net = btc_network(&contract.collateral.network)?;
     let first = &out[0].0.unsigned_tx;
     if first.output.is_empty() {
         bail!("PSBT has no outputs");
     }
     for tx_out in &first.output {
-        check_output_dust(&tx_out.script_pubkey, tx_out.value.to_sat())?;
+        check_output_script(&tx_out.script_pubkey, net, tx_out.value.to_sat())?;
     }
     for (p, _) in &out {
         let t = &p.unsigned_tx;

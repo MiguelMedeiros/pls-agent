@@ -589,10 +589,11 @@ fn happy_three_party_release_and_owner_wisp406_approval_lifecycle() {
         .contains("unsafe_owner_chat"));
 
     // Spawn a thread simulating the human owner (`miguel`) pressing `approve` in `chat_owner_miguel`.
+    let prev_owner_mid = pending["owner_message_id"].as_str().unwrap().to_string();
     let g_script = rig.ghostly_script.clone();
     let g_home = rig.ghostly_home.clone();
     let approver = thread::spawn(move || {
-        for _ in 0..30 {
+        for _ in 0..40 {
             thread::sleep(std::time::Duration::from_millis(100));
             let out = Command::new(&g_script)
                 .args([
@@ -608,11 +609,10 @@ fn happy_three_party_release_and_owner_wisp406_approval_lifecycle() {
                 .unwrap();
             let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
             if let Some(msgs) = v["messages"].as_array() {
-                if let Some(last) = msgs
-                    .iter()
-                    .rev()
-                    .find(|m| m["card"]["closed"] == json!(false))
-                {
+                if let Some(last) = msgs.iter().rev().find(|m| {
+                    m["card"]["closed"] == json!(false)
+                        && m["id"].as_str() != Some(prev_owner_mid.as_str())
+                }) {
                     let mid = last["id"].as_str().unwrap();
                     let _ = Command::new(&g_script)
                         .args([
@@ -2106,6 +2106,91 @@ fn round3_propose_hijack_txstatus_dos_spent_outpoint_and_market_parity() {
     assert_eq!(joined_watch["state"], "joined");
     assert!(joined_watch["settlement_txid"].is_null());
 
+    // Mixed-case duplicate `claimed_utxos` of a spent partial collateral UTXO (30,000 < 50,000)
+    // and non-hex `txid` strings are normalized/filtered and never double-summed into `settled`!
+    let partial_txid_lower = "ab".repeat(32);
+    let partial_txid_upper = "AB".repeat(32);
+    rig.esplora
+        .fund_address(&safe_addr, &partial_txid_lower, 0, 30_000, true);
+    rig.esplora
+        .mark_outpoint_spent(&partial_txid_lower, 0, &fake_spend_txid);
+    let dup_case_tx_status =
+        pls_core::wisp208::EscrowFrame::new(pls_core::wisp208::EscrowOp::TxStatus {
+            id: escrow_id.clone(),
+            ts: 1_796_200_002_000,
+            utxos: vec![
+                pls_core::wisp208::EscrowUtxoStatus {
+                    txid: partial_txid_lower,
+                    vout: 0,
+                    sats: 30_000,
+                    confirmations: 1,
+                },
+                pls_core::wisp208::EscrowUtxoStatus {
+                    txid: partial_txid_upper,
+                    vout: 0,
+                    sats: 30_000,
+                    confirmations: 1,
+                },
+                pls_core::wisp208::EscrowUtxoStatus {
+                    txid: "../../not-hex".into(),
+                    vout: 0,
+                    sats: 50_000,
+                    confirmations: 1,
+                },
+            ],
+        });
+    rig.ghostly_call(
+        "mallory",
+        &[
+            "group",
+            "send",
+            "grp_practice",
+            "--force",
+            "--",
+            &format!(
+                "Dup case tx_status\n```pls-escrow\n{}\n```",
+                dup_case_tx_status.to_wire_json().unwrap()
+            ),
+        ],
+    );
+    let after_dup_watch = rig.pls(
+        "you",
+        &["--chat", "grp_practice", "watch", "--escrow", &escrow_id],
+    );
+    assert_eq!(after_dup_watch["state"], "joined");
+    assert!(after_dup_watch["settlement_txid"].is_null());
+
+    // CLI also refuses BIP-431 P2A (`WitnessProgram::p2a()`) as `--payout-address`!
+    let p2a_signet = Address::from_script(
+        &ScriptBuf::new_witness_program(&bitcoin::WitnessProgram::p2a()),
+        Network::Signet,
+    )
+    .unwrap()
+    .to_string();
+    let (p2a_ok, p2a_err) = rig.pls_raw(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "propose",
+            "--title",
+            "Bad P2A Payout",
+            "--amount",
+            "20000",
+            "--payout-address",
+            &p2a_signet,
+            "--document",
+            deal.to_str().unwrap(),
+            "--network",
+            "mutinynet",
+        ],
+    );
+    assert!(!p2a_ok);
+    assert!(p2a_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported_address_type"));
+
     // `address_in_use` is still enforced even after Mallory injected `tx_status`!
     rig.esplora
         .fund_address(&safe_addr, &"ef".repeat(32), 0, 9_000, true);
@@ -2255,8 +2340,10 @@ fn round3_propose_hijack_txstatus_dos_spent_outpoint_and_market_parity() {
         ],
     );
 
-    // Wipe Leo's local cache so Leo replays from scratch across >200 messages, AND also verify Buyer's cached sync!
-    let _ = fs::remove_dir_all(rig.home_of("leo").join("ghostly_escrows"));
+    // Wipe Leo's local cache (`escrows/<id>.json`) so Leo replays from scratch across >200 messages, AND also verify Buyer's cached sync!
+    let leo_escrows_dir = rig.home_of("leo").join("escrows");
+    assert!(leo_escrows_dir.join(format!("{escrow_id}.json")).exists());
+    fs::remove_dir_all(&leo_escrows_dir).unwrap();
     for who in ["leo", "you"] {
         let w = rig.pls(
             who,

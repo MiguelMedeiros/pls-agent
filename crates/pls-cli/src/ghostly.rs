@@ -1807,8 +1807,12 @@ fn candidate_collateral_outpoints(rec: &EscrowRecord) -> Vec<(String, u32)> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for u in rec.utxos.iter().chain(rec.claimed_utxos.iter()) {
-        if seen.insert((u.txid.clone(), u.vout)) {
-            out.push((u.txid.clone(), u.vout));
+        let txid = u.txid.trim().to_ascii_lowercase();
+        if pls_core::keys::decode_hex32(&txid).is_err() {
+            continue;
+        }
+        if seen.insert((txid.clone(), u.vout)) {
+            out.push((txid, u.vout));
         }
     }
     for prop in &rec.active_proposals {
