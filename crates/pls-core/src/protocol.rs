@@ -20,13 +20,11 @@ pub const KIND_SPEND_REQUEST_STORED: u16 = 1972;
 /// Web of Trust rating (NIP-78 app data).
 pub const KIND_WOT_RATING: u16 = 30078;
 
-/// Default relays: the web app's live ones first, so it sees what the CLI sends.
-pub const DEFAULT_RELAYS: [&str; 7] = [
-    // Read by the web app (its other relays were offline in Nov 2026).
-    "wss://relay.damus.io",
+/// Default relays: the web app's live ones plus open relays that accept DMs,
+/// listings and PLS event kinds from fresh keys without a Web of Trust gate.
+pub const DEFAULT_RELAYS: [&str; 6] = [
     "wss://nos.lol",
-    "wss://offchain.pub",
-    // Accept DMs, listings and PLS kinds from new keys.
+    "wss://relay.damus.io",
     "wss://relay.primal.net",
     "wss://nostr.mom",
     "wss://relay.nostr.net",

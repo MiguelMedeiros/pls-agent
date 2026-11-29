@@ -1,23 +1,36 @@
-//! Esplora API (mempool.space), the same block explorer API the web app uses.
+//! Esplora block explorer client with automatic multi-endpoint fallback.
 
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use pls_core::wallet::Utxo;
 use serde::Deserialize;
 
 pub struct Esplora {
-    base: String,
+    bases: Vec<String>,
     http: reqwest::Client,
 }
 
-/// The web app's URLs. Regtest needs `--esplora` (for example nigiri's http://localhost:3000).
-pub fn default_url(network: &str) -> Result<&'static str> {
+/// Ordered Esplora endpoints for each network. When one endpoint times out or
+/// returns 5xx/429 (for example regional BGP blackholes on mempool.space), the
+/// client falls back automatically to the next public explorer.
+pub fn default_urls(network: &str) -> Result<&'static [&'static str]> {
     Ok(match network {
-        "bitcoin" => "https://mempool.space/api",
-        "bitcoin_testnet" => "https://mempool.space/testnet/api",
+        "bitcoin" => &[
+            "https://mempool.space/api",
+            "https://blockstream.info/api",
+            "https://mempool.emzy.de/api",
+        ],
+        "bitcoin_testnet" => &[
+            "https://blockstream.info/testnet/api",
+            "https://mempool.space/testnet/api",
+        ],
+        "bitcoin_signet" => &[
+            "https://mutinynet.com/api",
+            "https://mempool.space/signet/api",
+        ],
         "bitcoin_regtest" => {
-            bail!("regtest needs --esplora (for example http://localhost:3000 with nigiri)")
+            bail!("regtest needs --esplora (for example http://localhost:30000 with nigiri)")
         }
         other => bail!("no explorer for network {other}"),
     })
@@ -42,87 +55,137 @@ pub struct Balance {
     pub unconfirmed: u64,
 }
 
+pub struct BroadcastResult {
+    pub txid: String,
+    pub explorer_url: String,
+}
+
 impl Esplora {
     pub fn new(network: &str, url: Option<&str>) -> Result<Self> {
-        let base = match url {
-            Some(u) => u.trim_end_matches('/').to_string(),
-            None => default_url(network)?.to_string(),
+        let bases = match url {
+            Some(u) => vec![u.trim_end_matches('/').to_string()],
+            None => default_urls(network)?
+                .iter()
+                .map(|u| u.to_string())
+                .collect(),
         };
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(10))
             .user_agent("pls-cli")
             .build()?;
-        Ok(Self { base, http })
+        Ok(Self { bases, http })
     }
 
     pub async fn balance(&self, address: &str) -> Result<Balance> {
-        let raw: Vec<RawUtxo> = self
-            .http
-            .get(format!("{}/address/{address}/utxo", self.base))
-            .send()
-            .await
-            .context("cannot reach the block explorer")?
-            .error_for_status()?
-            .json()
-            .await?;
-        let mut b = Balance {
-            utxos: vec![],
-            confirmed: 0,
-            unconfirmed: 0,
-        };
-        for u in raw {
-            if u.status.confirmed {
-                b.confirmed += u.value;
-            } else {
-                b.unconfirmed += u.value;
+        let mut errors = Vec::new();
+        for base in &self.bases {
+            let url = format!("{base}/address/{address}/utxo");
+            let res = match self.http.get(&url).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    errors.push(format!("{base}: {e}"));
+                    continue;
+                }
+            };
+            if let Err(e) = res.error_for_status_ref() {
+                errors.push(format!("{base}: {e}"));
+                continue;
             }
-            b.utxos.push(Utxo {
-                txid: u.txid,
-                vout: u.vout,
-                value: u.value,
-            });
+            match res.json::<Vec<RawUtxo>>().await {
+                Ok(raw) => {
+                    let mut b = Balance {
+                        utxos: vec![],
+                        confirmed: 0,
+                        unconfirmed: 0,
+                    };
+                    for u in raw {
+                        if u.status.confirmed {
+                            b.confirmed += u.value;
+                        } else {
+                            b.unconfirmed += u.value;
+                        }
+                        b.utxos.push(Utxo {
+                            txid: u.txid,
+                            vout: u.vout,
+                            value: u.value,
+                        });
+                    }
+                    return Ok(b);
+                }
+                Err(e) => errors.push(format!("{base}: invalid JSON ({e})")),
+            }
         }
-        Ok(b)
+        bail!(
+            "cannot reach the block explorer ({}); pass --esplora <URL> or set PLS_ESPLORA",
+            errors.join("; ")
+        )
     }
 
     /// sat/vB for confirmation in about `blocks` blocks; 1.0 when unknown (regtest).
     pub async fn fee_rate(&self, blocks: u32) -> Result<f64> {
-        let res = self
-            .http
-            .get(format!("{}/fee-estimates", self.base))
-            .send()
-            .await;
-        let Ok(res) = res else { return Ok(1.0) };
-        let map: std::collections::HashMap<String, f64> = res.json().await.unwrap_or_default();
-        let rate = map
-            .iter()
-            .filter_map(|(k, v)| k.parse::<u32>().ok().map(|b| (b, *v)))
-            .filter(|(b, _)| *b <= blocks)
-            .max_by_key(|(b, _)| *b)
-            .map(|(_, v)| v)
-            .unwrap_or(1.0);
-        Ok(rate.max(1.0))
-    }
-
-    /// Broadcasts a raw transaction; returns its txid.
-    pub async fn broadcast(&self, tx_hex: &str) -> Result<String> {
-        let res = self
-            .http
-            .post(format!("{}/tx", self.base))
-            .body(tx_hex.to_string())
-            .send()
-            .await
-            .context("cannot reach the block explorer")?;
-        let status = res.status();
-        let text = res.text().await?;
-        if !status.is_success() {
-            bail!("the network rejected the transaction: {text}");
+        for base in &self.bases {
+            let Ok(res) = self.http.get(format!("{base}/fee-estimates")).send().await else {
+                continue;
+            };
+            if !res.status().is_success() {
+                continue;
+            }
+            let Ok(map) = res.json::<std::collections::HashMap<String, f64>>().await else {
+                continue;
+            };
+            let rate = map
+                .iter()
+                .filter_map(|(k, v)| k.parse::<u32>().ok().map(|b| (b, *v)))
+                .filter(|(b, _)| *b <= blocks)
+                .max_by_key(|(b, _)| *b)
+                .map(|(_, v)| v)
+                .unwrap_or(1.0);
+            return Ok(rate.max(1.0));
         }
-        Ok(text.trim().to_string())
+        Ok(1.0)
     }
 
-    pub fn tx_url(&self, txid: &str) -> String {
-        let web = self.base.trim_end_matches("/api").to_string();
-        format!("{web}/tx/{txid}")
+    /// Broadcasts a raw transaction; returns its txid and block explorer link.
+    pub async fn broadcast(&self, tx_hex: &str) -> Result<BroadcastResult> {
+        let mut errors = Vec::new();
+        for base in &self.bases {
+            let res = match self
+                .http
+                .post(format!("{base}/tx"))
+                .body(tx_hex.to_string())
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    errors.push(format!("{base}: {e}"));
+                    continue;
+                }
+            };
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            if status.is_success() {
+                let txid = text.trim().to_string();
+                return Ok(BroadcastResult {
+                    explorer_url: tx_url_for(base, &txid),
+                    txid,
+                });
+            }
+            // HTTP 400 from Esplora is a real mempool/consensus rejection; surface it immediately.
+            if status.as_u16() == 400 {
+                bail!("the network rejected the transaction: {text}");
+            }
+            errors.push(format!("{base}: HTTP {status} {text}"));
+        }
+        bail!(
+            "cannot reach the block explorer to broadcast ({}); pass --esplora <URL> or set PLS_ESPLORA",
+            errors.join("; ")
+        )
     }
+}
+
+fn tx_url_for(base: &str, txid: &str) -> String {
+    let web = base.trim_end_matches("/api");
+    format!("{web}/tx/{txid}")
 }

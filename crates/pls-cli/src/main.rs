@@ -4,6 +4,7 @@
 //! so an AI agent can drive the whole flow. Errors in JSON mode are
 //! `{"ok": false, "error": "..."}` with exit code 1.
 
+mod demo;
 mod esplora;
 mod flow;
 mod identity;
@@ -35,6 +36,10 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Folder for your key and inbox. Defaults to ~/.pls. Use separate folders to run multiple personas.
+    #[arg(long, global = true, env = "PLS_HOME")]
+    home: Option<PathBuf>,
+
     /// Nostr relay to use; repeat for more. Defaults to the web app's relays.
     #[arg(
         long = "relay",
@@ -44,7 +49,7 @@ struct Cli {
     )]
     relays: Vec<String>,
 
-    /// Esplora API URL. Defaults to mempool.space for the contract's network.
+    /// Esplora API URL. Defaults to public explorers with automatic fallback.
     #[arg(long, global = true, env = "PLS_ESPLORA")]
     esplora: Option<String>,
 
@@ -54,7 +59,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Your identity: one key for Nostr, signing and collateral.
+    /// Run a complete 3-party practice deal (You, Ana, and Leo) in seconds, no counterparty needed.
+    Demo(demo::DemoArgs),
+    /// Your identity: one key for Nostr, signing and collateral (override secret via $PLS_NSEC).
     #[command(subcommand)]
     Keys(KeysCmd),
     /// The contract document (any file: txt, pdf...).
@@ -85,6 +92,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum KeysCmd {
+    /// Show your existing key, or create a new 12-word key if none exists yet.
+    Init,
     /// Create a new key from a fresh 12-word mnemonic.
     New {
         #[arg(long)]
@@ -125,7 +134,7 @@ struct Terms {
     /// How many arbitrators must join one client to move the collateral.
     #[arg(long)]
     quorum: u32,
-    /// bitcoin or bitcoin_testnet (bitcoin_regtest for local tests only).
+    /// bitcoin_testnet (default, web-app compatible), bitcoin_signet (Mutinynet, 30s blocks), bitcoin, or bitcoin_regtest.
     #[arg(long, default_value = "bitcoin_testnet")]
     network: String,
 }
@@ -236,7 +245,13 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<Output> {
+    if let Some(h) = cli.home {
+        identity::set_home(h);
+    }
     match cli.command {
+        Command::Demo(args) => demo::run(args, &cli.relays, cli.esplora.as_deref())
+            .await
+            .map(|(d, t)| Output { data: d, text: t }),
         Command::Keys(cmd) => keys(cmd),
         Command::Doc(DocCmd::Hash { file }) => {
             let h = file_hash(&file)?;
@@ -266,6 +281,44 @@ async fn run(cli: Cli) -> Result<Output> {
 
 fn keys(cmd: KeysCmd) -> Result<Output> {
     match cmd {
+        KeysCmd::Init => match identity::load() {
+            Ok(id) => {
+                let pk = id.pubkey_hex();
+                out(
+                    json!({
+                        "created": false,
+                        "pubkey": pk,
+                        "npub": to_npub(&pk)?,
+                        "home": identity::home()?,
+                        "next": "Existing key loaded. If the user has not backed it up yet, tell them to run `pls keys backup --reveal` in their own terminal."
+                    }),
+                    format!(
+                        "Existing key loaded.\nnpub: {}\nhex:  {}",
+                        to_npub(&pk)?,
+                        pk
+                    ),
+                )
+            }
+            Err(_) => {
+                let id = identity::generate()?;
+                let path = identity::save(&id, false)?;
+                let pk = id.pubkey_hex();
+                out(
+                    json!({
+                        "created": true,
+                        "pubkey": pk,
+                        "npub": to_npub(&pk)?,
+                        "saved_to": path,
+                        "next": "Ask the user to run `pls keys backup --reveal` in their own terminal and write the 12 words down."
+                    }),
+                    format!(
+                        "New key saved to {}\nnpub: {}\nBack it up now: pls keys backup --reveal",
+                        path.display(),
+                        to_npub(&pk)?
+                    ),
+                )
+            }
+        },
         KeysCmd::New { force } => {
             let id = identity::generate()?;
             let path = identity::save(&id, force)?;
@@ -312,7 +365,9 @@ fn keys(cmd: KeysCmd) -> Result<Output> {
             out(
                 json!({ "mnemonic": id.mnemonic, "nsec": nsec }),
                 match &id.mnemonic {
-                    Some(m) => format!("Write these words down and keep them offline:\n\n{m}\n"),
+                    Some(m) => format!(
+                        "Write these 12 recovery words down and keep them offline:\n\n{m}\n\nSecret key for Nostr web apps (such as pls-bjp): {nsec}\n"
+                    ),
                     None => format!("This key has no mnemonic. Keep this offline:\n\n{nsec}\n"),
                 },
             )
@@ -399,17 +454,15 @@ async fn contract(
             let c = Contract::from_json(&fs::read_to_string(&file)?)?;
             let doc_hash = document.as_deref().map(file_hash).transpose()?;
             let v = c.verify(doc_hash.as_deref())?;
+            if !v.valid {
+                bail!("contract is not valid: {}", v.problems.join("; "));
+            }
             let text = format!(
-                "valid: {}\ncomplete: {}\nsigned: {}/{}\nproblems: {}",
+                "valid: {}\ncomplete: {}\nsigned: {}/{}\nproblems: none",
                 v.valid,
                 v.complete,
                 v.signed.len(),
                 v.signed.len() + v.missing.len() + v.invalid.len(),
-                if v.problems.is_empty() {
-                    "none".into()
-                } else {
-                    v.problems.join("; ")
-                }
             );
             out(serde_json::to_value(&v)?, text)
         }

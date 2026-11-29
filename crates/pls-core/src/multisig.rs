@@ -17,17 +17,23 @@ pub const INTERNAL_PUBKEY: &str =
 
 /// Network names as they appear in contract JSON.
 ///
-/// `bitcoin_regtest` exists only in this CLI, for local tests. The web app
-/// does not know it.
-pub const NETWORKS: [&str; 3] = ["bitcoin", "bitcoin_testnet", "bitcoin_regtest"];
+/// `bitcoin_signet` and `bitcoin_regtest` exist only in this CLI, for practice
+/// and local tests. The web app knows `bitcoin` and `bitcoin_testnet`.
+pub const NETWORKS: [&str; 4] = [
+    "bitcoin",
+    "bitcoin_testnet",
+    "bitcoin_signet",
+    "bitcoin_regtest",
+];
 
 pub fn btc_network(name: &str) -> Result<BtcNetwork> {
     match name {
         "bitcoin" => Ok(BtcNetwork::Bitcoin),
         "bitcoin_testnet" => Ok(BtcNetwork::Testnet),
+        "bitcoin_signet" => Ok(BtcNetwork::Signet),
         "bitcoin_regtest" => Ok(BtcNetwork::Regtest),
         "liquid" | "liquid_testnet" => {
-            bail!("Liquid collateral is not supported yet; use bitcoin or bitcoin_testnet")
+            bail!("Liquid collateral is not supported yet; use bitcoin, bitcoin_testnet, or bitcoin_signet")
         }
         other => bail!("unknown network {other}; use one of {NETWORKS:?}"),
     }

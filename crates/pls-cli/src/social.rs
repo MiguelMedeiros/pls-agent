@@ -184,9 +184,7 @@ pub async fn msg(cmd: MsgCmd, relay_urls: &[String]) -> Result<Out> {
             let relays = Relays::connect(relay_urls).await?;
             let res = async {
                 loop {
-                    let mut events = relays
-                        .fetch(filter.clone(), Duration::from_secs(10))
-                        .await?;
+                    let mut events = relays.fetch(filter.clone(), Duration::from_secs(6)).await?;
                     events.retain(|e| !seen.contains(&e.id.to_hex()));
                     if !events.is_empty() || std::time::Instant::now() >= deadline {
                         return anyhow::Ok(events);
@@ -303,7 +301,7 @@ pub async fn market(cmd: MarketCmd, relay_urls: &[String]) -> Result<Out> {
                 filter = filter.author(PublicKey::from_hex(&normalize_pubkey(b)?)?);
             }
             let relays = Relays::connect(relay_urls).await?;
-            let res = relays.fetch(filter, Duration::from_secs(10)).await;
+            let res = relays.fetch(filter, Duration::from_secs(6)).await;
             relays.close().await;
             let mut events = res?;
             events.sort_by_key(|e| std::cmp::Reverse(e.created_at));
@@ -363,7 +361,7 @@ pub async fn market(cmd: MarketCmd, relay_urls: &[String]) -> Result<Out> {
                 .identifier(id.clone());
             let relays = Relays::connect(relay_urls).await?;
             let res = async {
-                let events = relays.fetch(filter, Duration::from_secs(10)).await?;
+                let events = relays.fetch(filter, Duration::from_secs(6)).await?;
                 let newest = events
                     .iter()
                     .max_by_key(|e| e.created_at)

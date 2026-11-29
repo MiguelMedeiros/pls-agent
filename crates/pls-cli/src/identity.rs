@@ -5,11 +5,14 @@
 //! NIP-06, so the same words restore it in any Nostr client.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
 use nostr_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
+
+static HOME_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -34,27 +37,40 @@ impl Identity {
     }
 }
 
-/// `$PLS_HOME`, or `~/.pls`.
+/// Sets the `--home` directory passed on the command line.
+pub fn set_home(path: PathBuf) {
+    let _ = HOME_OVERRIDE.set(path);
+}
+
+/// `--home`, `$PLS_HOME`, or `~/.pls`.
 pub fn home() -> Result<PathBuf> {
+    if let Some(dir) = HOME_OVERRIDE.get() {
+        return Ok(dir.clone());
+    }
     if let Ok(dir) = std::env::var("PLS_HOME") {
-        return Ok(PathBuf::from(dir));
+        if !dir.trim().is_empty() {
+            return Ok(PathBuf::from(dir));
+        }
     }
     Ok(dirs::home_dir().context("no home directory")?.join(".pls"))
 }
 
-fn identity_path() -> Result<PathBuf> {
-    Ok(home()?.join("identity.json"))
-}
-
-/// Loads the key: `$PLS_NSEC` first, then the identity file.
+/// Loads the key: `$PLS_NSEC` first, then the identity file in `home()`.
 pub fn load() -> Result<Identity> {
     if let Ok(secret) = std::env::var("PLS_NSEC") {
-        return from_secret(&secret);
+        if !secret.trim().is_empty() {
+            return from_secret(&secret);
+        }
     }
-    let path = identity_path()?;
+    load_from(&home()?)
+}
+
+/// Loads an identity from a specific home folder.
+pub fn load_from(dir: &Path) -> Result<Identity> {
+    let path = dir.join("identity.json");
     let text = fs::read_to_string(&path).with_context(|| {
         format!(
-            "no identity yet; run `pls keys new` or `pls keys import` ({})",
+            "no identity yet; run `pls keys init` or `pls keys new` ({})",
             path.display()
         )
     })?;
@@ -90,13 +106,20 @@ pub fn generate() -> Result<Identity> {
     from_secret(&mnemonic)
 }
 
-/// Writes the identity file with owner-only permissions.
+/// Writes the identity file in `home()` with owner-only permissions.
 pub fn save(id: &Identity, force: bool) -> Result<PathBuf> {
-    let path = identity_path()?;
+    save_to(&home()?, id, force)
+}
+
+/// Writes the identity file in `dir` with owner-only permissions.
+pub fn save_to(dir: &Path, id: &Identity, force: bool) -> Result<PathBuf> {
+    let path = dir.join("identity.json");
     if path.exists() && !force {
         bail!("an identity already exists at {}; pass --force to replace it (the old key is lost unless backed up)", path.display());
     }
-    fs::create_dir_all(path.parent().unwrap())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let stored = Stored {
         mnemonic: id.mnemonic.clone(),
         nsec: id.keys.secret_key().to_bech32()?,

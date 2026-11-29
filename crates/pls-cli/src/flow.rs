@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::identity::Identity;
 use crate::relay::Relays;
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 
 fn tag(letter: char) -> SingleLetterTag {
     SingleLetterTag::from_char(letter).expect("valid tag letter")

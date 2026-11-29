@@ -163,8 +163,20 @@ export default function Film() {
       <section className="end gut" id="start">
         <h2>Your AI does the rest.</h2>
         <p className="lede">
-          Paste one prompt. It asks your yes before every move. Choose how it starts:
+          Paste one prompt into a terminal-capable AI assistant. It asks your yes before every move:
         </p>
+        <div className="agents" aria-label="Compatible AI assistants">
+          <div className="agent-pills">
+            <span>Claude Code</span>
+            <span>Codex</span>
+            <span>Cursor</span>
+            <span>Windsurf</span>
+            <span>Hermes</span>
+          </div>
+          <p className="agent-note">
+            Needs local terminal access to run the <code>pls</code> CLI (plain browser chats like ChatGPT web or Claude.ai web cannot run terminal commands on your machine).
+          </p>
+        </div>
         <div className="mode" role="group" aria-label="Which money to start with">
           <button type="button" className="practice" aria-pressed={mode === "practice"} onClick={() => pick("practice")}>
             <svg className="coin" viewBox="0 0 44 44" aria-hidden="true">
@@ -193,6 +205,9 @@ export default function Film() {
         <button className="btn" type="button" onClick={copy}>
           {copyLabel}
         </button>
+        <p className="solohint">
+          Testing by yourself? Just tell your AI <b>&ldquo;run a practice demo&rdquo;</b> and it plays out You, Ana, and Leo in seconds.
+        </p>
         <details ref={details}>
           <summary>See the prompt</summary>
           <pre ref={pre}>{prompt}</pre>

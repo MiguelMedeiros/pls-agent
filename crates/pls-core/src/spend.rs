@@ -241,6 +241,7 @@ pub fn start(
     }
 
     let mut metas = Vec::new();
+    let mut max_vsize: f64 = 0.0;
     for leaf in leaves {
         let mut psbt = m.start_tx_spending(SpendingData {
             redeem_script: leaf.leaf.clone(),
@@ -248,19 +249,32 @@ pub fn start(
             outs: outs.clone(),
             lock_time: plan.lock_time,
         })?;
+        max_vsize = max_vsize.max(estimate_vsize(&psbt, &outs));
         sign_psbt(&mut psbt, secret)?;
         metas.push(to_meta(&psbt, &leaf.combination));
     }
-    check_fee(&summarize(contract, &metas)?, plan.max_fee_percent)?;
+    check_fee(
+        &summarize(contract, &metas)?,
+        max_vsize.ceil() as u64,
+        plan.max_fee_percent,
+    )?;
     Ok(metas)
 }
 
-/// Refuses a fee that takes more than `max_percent` of the collateral. Whatever the
-/// outputs do not assign goes to miners, so this catches a forgotten output on a
-/// contract of any size.
-fn check_fee(s: &Summary, max_percent: f64) -> Result<()> {
+/// Refuses a fee below 1 sat/vB (which nodes reject on broadcast) or above
+/// `max_percent` of the collateral (which usually means a forgotten output).
+fn check_fee(s: &Summary, min_fee_sats: u64, max_percent: f64) -> Result<()> {
     if !(max_percent > 0.0 && max_percent <= 100.0) {
         bail!("--max-fee-percent must be above 0 and at most 100");
+    }
+    if s.fee_sats < min_fee_sats {
+        let short = min_fee_sats - s.fee_sats;
+        bail!(
+            "fee would be {} sats, below the minimum network relay fee (~{} sats at 1 sat/vB), so Bitcoin nodes would reject the transaction. Use --rest-to <ADDRESS> to deduct the fee automatically, or leave at least {} more sats unassigned in --pay",
+            s.fee_sats,
+            min_fee_sats,
+            short
+        );
     }
     let percent = s.fee_sats as f64 * 100.0 / s.inputs_sats.max(1) as f64;
     if percent > max_percent {
@@ -431,17 +445,23 @@ pub fn continue_sign(
     let (_, me) = xonly_of(secret)?;
     let parsed = validate(contract, metas)?;
     let mut out = Vec::new();
+    let mut max_vsize: f64 = 0.0;
     for (mut psbt, keys) in parsed {
         if !keys.contains(&me) {
             continue;
         }
+        max_vsize = max_vsize.max(estimate_vsize(&psbt, &psbt.unsigned_tx.output));
         sign_psbt(&mut psbt, secret)?;
         out.push(to_meta(&psbt, &keys));
     }
     if out.is_empty() {
         bail!("none of these PSBTs need your signature");
     }
-    check_fee(&summarize(contract, &out)?, max_fee_percent)?;
+    check_fee(
+        &summarize(contract, &out)?,
+        max_vsize.ceil() as u64,
+        max_fee_percent,
+    )?;
     Ok(out)
 }
 
