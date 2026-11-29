@@ -1,23 +1,33 @@
 //! Native Ghostly P2P/group transport (`--via ghostly`) implementing WISP 208
 //! (`pls-escrow/1` frames, in-place `kind: "escrow"` status cards, WISP 406
-//! action buttons, and human-in-the-loop `ownerChat` confirmation).
+//! action buttons, human-in-the-loop `ownerChat` confirmation, and `pls-market/1`
+//! signed marketplace listings).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
+use std::process::{Command as ProcessCommand, Stdio};
+use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
+use bitcoin::{Address, OutPoint, Txid};
 use clap::Args;
-use pls_core::keys::{encode_hex, normalize_pubkey};
+use nostr_sdk::prelude::Keys;
+use pls_core::contract::UnsignedContract;
+use pls_core::keys::{encode_hex, normalize_pubkey, to_npub};
+use pls_core::social::ListingType;
 use pls_core::spend::{self, Plan};
 use pls_core::wallet;
 use pls_core::wisp208::{
-    buttons_for_state, generate_escrow_id, generate_proposal_id, is_valid_escrow_id,
-    network_display_label, normalize_escrow_network, sign_role_bind, status_card_text,
-    to_pls_network, verify_card_for_funding, ActiveProposal, CardLink, EscrowCard, EscrowFrame,
-    EscrowOp, EscrowOutputSpec, EscrowRecord, EscrowRole, EscrowState, EvidenceRef,
-    ProposedRoleSlot, ProposedRoles, RequestedSplit, SpendIntent, Wisp406Button,
+    buttons_for_state, generate_escrow_id, generate_market_id, generate_proposal_id,
+    is_unpinned_peer, is_valid_escrow_id, is_valid_market_id, network_display_label,
+    normalize_escrow_network, sign_dispute, sign_payout_bind, sign_role_bind, sign_settled,
+    status_card_text, to_pls_network, verify_card_for_funding, ActiveProposal, CardLink,
+    EscrowCard, EscrowFrame, EscrowOp, EscrowOutputSpec, EscrowRecord, EscrowRole, EscrowState,
+    EvidenceRef, GhostlyMarketEnvelope, ProposedRoleSlot, ProposedRoles, RequestedSplit,
+    SpendIntent, Wisp406Button,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,8 +35,29 @@ use serde_json::{json, Value};
 use crate::esplora::Esplora;
 use crate::file_hash;
 use crate::identity::{self, Identity};
+use crate::social::MarketCmd;
 
 type Out = (Value, String);
+
+const HISTORY_PAGE_SIZE: usize = 200;
+const MAX_HISTORY_PAGES: usize = 50;
+
+pub fn validate_cli_token<'a>(raw: &'a str, label: &str) -> Result<&'a str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("invalid {label}: value must not be empty");
+    }
+    if trimmed.len() > 256 {
+        bail!("invalid {label}: exceeds 256 characters");
+    }
+    if trimmed.starts_with('-') {
+        bail!("invalid {label} `{trimmed}`: must not start with `-`");
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        bail!("invalid {label}: control characters are not allowed");
+    }
+    Ok(trimmed)
+}
 
 #[derive(Debug, Clone)]
 pub struct GhostlyConfig {
@@ -41,12 +72,13 @@ pub struct GhostlyConfig {
 
 impl GhostlyConfig {
     pub fn require_chat<'a>(&'a self, override_chat: Option<&'a str>) -> Result<&'a str> {
-        override_chat
+        let raw = override_chat
             .or(self.chat.as_deref())
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
                 anyhow!("Ghostly transport requires --chat <CHAT_OR_GROUP> (or PLS_GHOSTLY_CHAT)")
-            })
+            })?;
+        validate_cli_token(raw, "chat/group target")
     }
 }
 
@@ -56,6 +88,13 @@ pub enum TargetKind {
     Group,
 }
 
+#[derive(Debug, Clone)]
+pub struct PeerContext {
+    pub my_peer: Option<String>,
+    pub remote_peer: Option<String>,
+    pub my_label: String,
+}
+
 pub struct GhostlyCli<'a> {
     pub cfg: &'a GhostlyConfig,
 }
@@ -63,6 +102,7 @@ pub struct GhostlyCli<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ButtonPressEvent {
     pub reply_id: String,
+    pub message_id: String,
     pub button: String,
     pub from: String,
     pub member: Option<String>,
@@ -84,6 +124,13 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 pub fn format_card_message(card: &EscrowCard) -> Result<String> {
     card.check_bounds()?;
     let card_json = serde_json::to_string(card)?;
@@ -97,6 +144,11 @@ pub fn format_card_message(card: &EscrowCard) -> Result<String> {
 pub fn format_frame_message(summary: &str, frame: &EscrowFrame) -> Result<String> {
     let wire = frame.to_wire_json()?;
     Ok(format!("{summary}\n```pls-escrow\n{wire}\n```"))
+}
+
+pub fn format_market_message(summary: &str, env: &GhostlyMarketEnvelope) -> Result<String> {
+    let wire = env.to_wire_json()?;
+    Ok(format!("{summary}\n```pls-market\n{wire}\n```"))
 }
 
 pub fn extract_fenced_blocks(text: &str, fence_tag: &str) -> Vec<String> {
@@ -121,25 +173,66 @@ pub fn extract_fenced_blocks(text: &str, fence_tag: &str) -> Vec<String> {
     out
 }
 
+fn extract_pressed_button(m: &Value) -> Option<(Option<&str>, String)> {
+    if let Some(press_obj) = m.get("press").filter(|v| v.is_object()) {
+        let btn = press_obj["button"].as_str()?.trim().to_ascii_lowercase();
+        let mid = press_obj["messageId"]
+            .as_str()
+            .or_else(|| m["replyTo"]["id"].as_str());
+        return Some((mid, btn));
+    }
+    if let Some(btn_str) = m["press"]
+        .as_str()
+        .or_else(|| m["replyTo"]["button"].as_str())
+    {
+        let mid = m["replyTo"]["id"].as_str();
+        return Some((mid, btn_str.trim().to_ascii_lowercase()));
+    }
+    None
+}
+
 impl<'a> GhostlyCli<'a> {
     pub fn new(cfg: &'a GhostlyConfig) -> Self {
         Self { cfg }
     }
 
     pub fn run_json(&self, args: &[&str]) -> Result<Value> {
+        self.run_json_with_stdin(args, None)
+    }
+
+    pub fn run_json_with_stdin(&self, args: &[&str], stdin_body: Option<&str>) -> Result<Value> {
         let mut cmd = ProcessCommand::new(&self.cfg.bin);
         if let Some(p) = &self.cfg.profile {
             if !p.trim().is_empty() {
-                cmd.arg("--profile").arg(p);
+                let valid_p = validate_cli_token(p, "ghostly-profile")?;
+                cmd.arg("--profile").arg(valid_p);
             }
         }
         if let Some(h) = &self.cfg.ghostly_home {
             cmd.arg("--home").arg(h);
         }
         cmd.args(args);
-        let output = cmd
-            .output()
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        if stdin_body.is_some() {
+            cmd.stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
+
+        let mut child = cmd
+            .spawn()
             .with_context(|| format!("failed to run ghostly binary `{}`", self.cfg.bin))?;
+        if let Some(body) = stdin_body {
+            if let Some(mut child_in) = child.stdin.take() {
+                child_in
+                    .write_all(body.as_bytes())
+                    .context("failed to write message body to ghostly stdin")?;
+            }
+        }
+        let output = child
+            .wait_with_output()
+            .with_context(|| format!("failed waiting on ghostly binary `{}`", self.cfg.bin))?;
+
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if !output.status.success() {
@@ -164,6 +257,7 @@ impl<'a> GhostlyCli<'a> {
     }
 
     pub fn detect_target(&self, target: &str) -> Result<TargetKind> {
+        let target = validate_cli_token(target, "chat/group target")?;
         if let Ok(groups) = self.run_json(&["group", "list"]) {
             if let Some(arr) = groups["groups"].as_array() {
                 if arr
@@ -189,28 +283,43 @@ impl<'a> GhostlyCli<'a> {
         Ok(TargetKind::Chat)
     }
 
-    pub fn my_peer_and_label(&self, target: &str, kind: TargetKind) -> Result<(String, String)> {
+    pub fn peer_context(
+        &self,
+        target: &str,
+        kind: TargetKind,
+        local_xonly: Option<&str>,
+    ) -> Result<PeerContext> {
+        let target = validate_cli_token(target, "chat/group target")?;
         let status = self.run_json(&["status"]).unwrap_or_else(|_| json!({}));
         let profile = status["profile"].as_str().unwrap_or("default").to_string();
-        let label = status["name"]
+        let my_label = status["name"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&profile)
             .to_string();
-        if let Some(peer) = status["peer"].as_str().filter(|s| !s.is_empty()) {
-            return Ok((peer.to_string(), label));
-        }
+
         if kind == TargetKind::Group {
             if let Ok(groups) = self.run_json(&["group", "list"]) {
                 if let Some(arr) = groups["groups"].as_array() {
                     for g in arr {
                         if g["id"].as_str() == Some(target) || g["name"].as_str() == Some(target) {
+                            if let Some(me_key) = g["me"].as_str().filter(|s| !s.is_empty()) {
+                                return Ok(PeerContext {
+                                    my_peer: Some(me_key.to_string()),
+                                    remote_peer: None,
+                                    my_label,
+                                });
+                            }
                             if let Some(members) = g["members"].as_array() {
                                 if let Some(me) =
                                     members.iter().find(|m| m["me"].as_bool() == Some(true))
                                 {
-                                    if let Some(k) = me["key"].as_str() {
-                                        return Ok((k.to_string(), label));
+                                    if let Some(k) = me["key"].as_str().filter(|s| !s.is_empty()) {
+                                        return Ok(PeerContext {
+                                            my_peer: Some(k.to_string()),
+                                            remote_peer: None,
+                                            my_label,
+                                        });
                                     }
                                 }
                             }
@@ -218,8 +327,64 @@ impl<'a> GhostlyCli<'a> {
                     }
                 }
             }
+            return Ok(PeerContext {
+                my_peer: local_xonly.map(|x| format!("xonly:{x}")),
+                remote_peer: None,
+                my_label,
+            });
         }
-        Ok((format!("peer:{profile}"), label))
+
+        let mut remote_peer = self.run_json(&["chat", "show", target]).ok().and_then(|v| {
+            v["peer"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+        let mut my_peer = None;
+        if let Ok(st) = self.run_json(&["engine", "getState"]) {
+            if let Some(links) = st["links"].as_array() {
+                for l in links {
+                    let matches_target = l["id"].as_str() == Some(target)
+                        || l["label"].as_str() == Some(target)
+                        || l["peerNick"].as_str() == Some(target)
+                        || (remote_peer.is_some()
+                            && l["peerPubKeyZ32"].as_str() == remote_peer.as_deref());
+                    if matches_target {
+                        if let Some(mine) = l["myPubKeyZ32"].as_str().filter(|s| !s.is_empty()) {
+                            my_peer = Some(mine.to_string());
+                        }
+                        if remote_peer.is_none() {
+                            remote_peer = l["peerPubKeyZ32"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if my_peer.is_none() {
+            my_peer = local_xonly.map(|x| format!("xonly:{x}"));
+        }
+        Ok(PeerContext {
+            my_peer,
+            remote_peer,
+            my_label,
+        })
+    }
+
+    pub fn my_peer_and_label(
+        &self,
+        target: &str,
+        kind: TargetKind,
+        local_xonly: &str,
+    ) -> Result<(String, String)> {
+        let pctx = self.peer_context(target, kind, Some(local_xonly))?;
+        let peer = pctx
+            .my_peer
+            .unwrap_or_else(|| format!("xonly:{local_xonly}"));
+        Ok((peer, pctx.my_label))
     }
 
     pub fn send_text_or_buttons(
@@ -231,34 +396,16 @@ impl<'a> GhostlyCli<'a> {
         buttons_id: Option<&str>,
         once: bool,
     ) -> Result<String> {
+        let target = validate_cli_token(target, "chat/group target")?;
         let mut owned: Vec<String> = match kind {
-            TargetKind::Chat => vec!["send".into(), target.into(), "--".into(), text.into()],
-            TargetKind::Group => {
-                vec![
-                    "group".into(),
-                    "send".into(),
-                    target.into(),
-                    "--".into(),
-                    text.into(),
-                ]
-            }
+            TargetKind::Chat => vec!["send".into(), target.into()],
+            TargetKind::Group => vec!["group".into(), "send".into(), target.into()],
         };
-        // Note: in Ghostly's CLI parser (`args.ts`), `--` ends option parsing, so options must come BEFORE `--`!
-        owned.clear();
-        match kind {
-            TargetKind::Chat => {
-                owned.push("send".into());
-                owned.push(target.into());
-            }
-            TargetKind::Group => {
-                owned.push("group".into());
-                owned.push("send".into());
-                owned.push(target.into());
-            }
-        }
+        owned.push("--stdin".into());
         owned.push("--force".into());
         if !buttons.is_empty() {
             for b in buttons {
+                validate_cli_token(&b.id, "button id")?;
                 owned.push("--button".into());
                 owned.push(format!("{}:{}", b.id, b.label));
             }
@@ -272,15 +419,14 @@ impl<'a> GhostlyCli<'a> {
                 owned.push("--once".into());
             }
             if let Some(bid) = buttons_id {
+                let valid_bid = validate_cli_token(bid, "buttons card id")?;
                 owned.push("--id".into());
-                owned.push(bid.into());
+                owned.push(valid_bid.into());
             }
         }
-        owned.push("--".into());
-        owned.push(text.into());
 
         let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
-        let resp = self.run_json(&refs)?;
+        let resp = self.run_json_with_stdin(&refs, Some(text))?;
         resp["messageId"]
             .as_str()
             .or_else(|| resp["id"].as_str())
@@ -296,39 +442,28 @@ impl<'a> GhostlyCli<'a> {
         new_text: &str,
         close_buttons: bool,
     ) -> Result<bool> {
-        if close_buttons {
-            let args = [
-                "button", "update", target, message_id, "--close", "--force", "--text", new_text,
-            ];
-            if self.run_json(&args).is_ok() {
-                return Ok(true);
-            }
-        }
-        let res = match kind {
-            TargetKind::Chat => {
-                self.run_json(&["edit", target, message_id, "--force", "--text", new_text])
-            }
-            TargetKind::Group => self.run_json(&[
-                "group", "edit", target, message_id, "--force", "--text", new_text,
-            ]),
+        let target = validate_cli_token(target, "chat/group target")?;
+        let message_id = validate_cli_token(message_id, "message id")?;
+        let edit_res = match kind {
+            TargetKind::Chat => self.run_json_with_stdin(
+                &["edit", target, message_id, "--stdin", "--force"],
+                Some(new_text),
+            ),
+            TargetKind::Group => self.run_json_with_stdin(
+                &["group", "edit", target, message_id, "--stdin", "--force"],
+                Some(new_text),
+            ),
         };
-        Ok(res.is_ok())
+        if close_buttons {
+            let _ = self.run_json(&["button", "update", target, message_id, "--close", "--force"]);
+        }
+        Ok(edit_res.is_ok())
     }
 
-    pub fn send_file_best_effort(
-        &self,
-        target: &str,
-        kind: TargetKind,
-        path: &Path,
-    ) -> Option<String> {
+    pub fn send_file_best_effort(&self, target: &str, path: &Path) -> Option<String> {
+        let target = validate_cli_token(target, "chat/group target").ok()?;
         let p = path.to_str()?;
-        let res = match kind {
-            TargetKind::Chat => self.run_json(&["file", "send", target, p]),
-            TargetKind::Group => self
-                .run_json(&["group", "file", "send", target, p])
-                .or_else(|_| self.run_json(&["file", "send", target, p])),
-        };
-        let v = res.ok()?;
+        let v = self.run_json(&["file", "send", target, "--", p]).ok()?;
         v["fileId"]
             .as_str()
             .or_else(|| v["file"]["id"].as_str())
@@ -336,13 +471,50 @@ impl<'a> GhostlyCli<'a> {
             .map(String::from)
     }
 
-    pub fn history(&self, target: &str, kind: TargetKind, limit: usize) -> Result<Vec<Value>> {
+    pub fn history_page(
+        &self,
+        target: &str,
+        kind: TargetKind,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<(Vec<Value>, bool)> {
+        let target = validate_cli_token(target, "chat/group target")?;
         let lim = limit.to_string();
-        let v = match kind {
-            TargetKind::Chat => self.run_json(&["chat", "history", target, "--limit", &lim])?,
-            TargetKind::Group => self.run_json(&["group", "history", target, "--limit", &lim])?,
+        let mut args: Vec<&str> = match kind {
+            TargetKind::Chat => vec!["chat", "history", target, "--limit", &lim],
+            TargetKind::Group => vec!["group", "history", target, "--limit", &lim],
         };
-        Ok(v["messages"].as_array().cloned().unwrap_or_default())
+        let validated_before = match before {
+            Some(b) => Some(validate_cli_token(b, "before cursor")?),
+            None => None,
+        };
+        if let Some(b) = validated_before {
+            args.push("--before");
+            args.push(b);
+        }
+        let v = self.run_json(&args)?;
+        let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+        let more = v["more"].as_bool().unwrap_or(false);
+        Ok((msgs, more))
+    }
+
+    pub fn history(&self, target: &str, kind: TargetKind, limit: usize) -> Result<Vec<Value>> {
+        Ok(self.history_page(target, kind, limit, None)?.0)
+    }
+}
+
+fn sender_peer_of(m: &Value, kind: TargetKind, pctx: &PeerContext) -> Option<String> {
+    match kind {
+        TargetKind::Group => m["member"].as_str().map(String::from).or_else(|| {
+            (m["from"].as_str() == Some("me"))
+                .then(|| pctx.my_peer.clone())
+                .flatten()
+        }),
+        TargetKind::Chat => match m["from"].as_str() {
+            Some("me") => pctx.my_peer.clone(),
+            Some("peer") => pctx.remote_peer.clone(),
+            _ => None,
+        },
     }
 }
 
@@ -357,10 +529,85 @@ fn escrow_store_path(escrow_id: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{escrow_id}.json")))
 }
 
+fn load_local_record(escrow_id: &str, chat_or_group: &str) -> Option<EscrowRecord> {
+    let path = escrow_store_path(escrow_id).ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    let rec: EscrowRecord = serde_json::from_str(&raw).ok()?;
+    if rec.id == escrow_id && rec.chat_or_group == chat_or_group {
+        Some(rec)
+    } else {
+        None
+    }
+}
+
 fn save_local_record(rec: &EscrowRecord) -> Result<()> {
     let path = escrow_store_path(&rec.id)?;
     fs::write(path, serde_json::to_string_pretty(rec)?)?;
     Ok(())
+}
+
+fn page_has_propose_for(page: &[Value], escrow_id: &str) -> bool {
+    for m in page {
+        let Some(text) = m["text"].as_str() else {
+            continue;
+        };
+        for raw_frame in extract_fenced_blocks(text, "pls-escrow") {
+            if let Ok(f) = EscrowFrame::from_wire_json(&raw_frame) {
+                if f.contract_id() == escrow_id && matches!(f.op, EscrowOp::Propose { .. }) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn fetch_history_for_escrow(
+    g: &GhostlyCli<'_>,
+    chat_or_group: &str,
+    kind: TargetKind,
+    escrow_id: &str,
+) -> Result<Vec<Value>> {
+    let mut pages: Vec<Vec<Value>> = Vec::new();
+    let mut before_cursor: Option<String> = None;
+
+    for _ in 0..MAX_HISTORY_PAGES {
+        let (page, more) = g.history_page(
+            chat_or_group,
+            kind,
+            HISTORY_PAGE_SIZE,
+            before_cursor.as_deref(),
+        )?;
+        if page.is_empty() {
+            break;
+        }
+        let found_propose = page_has_propose_for(&page, escrow_id);
+        let oldest_id = page
+            .first()
+            .and_then(|m| m["id"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        pages.push(page);
+        if found_propose || !more || oldest_id.is_none() || oldest_id == before_cursor {
+            break;
+        }
+        before_cursor = oldest_id;
+    }
+
+    pages.reverse();
+    let mut seen_ids = BTreeSet::new();
+    let mut all = Vec::new();
+    for page in pages {
+        for m in page {
+            if let Some(id) = m["id"].as_str() {
+                if !id.is_empty() && !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            all.push(m);
+        }
+    }
+    Ok(all)
 }
 
 fn sync_escrow_from_chat(
@@ -372,16 +619,26 @@ fn sync_escrow_from_chat(
         bail!("invalid escrow id {escrow_id}");
     }
     let kind = g.detect_target(chat_or_group)?;
-    let msgs = g.history(chat_or_group, kind, 200)?;
+    let local_xonly = identity::load().ok().map(|id| id.pubkey_hex());
+    let pctx = g.peer_context(chat_or_group, kind, local_xonly.as_deref())?;
+    let msgs = fetch_history_for_escrow(g, chat_or_group, kind, escrow_id)?;
 
-    let mut frames = Vec::new();
+    let mut frames_with_sender: Vec<(String, Option<String>, EscrowFrame)> = Vec::new();
     let mut latest_card: Option<EscrowCard> = None;
+    let mut escrow_msg_ids: BTreeSet<String> = BTreeSet::new();
+
     for m in &msgs {
+        let msg_id = m["id"].as_str().unwrap_or_default().to_string();
+        let sender_peer = sender_peer_of(m, kind, &pctx);
+
         if let Some(card_obj) = m.get("card") {
             if card_obj["kind"].as_str() == Some("escrow")
                 && card_obj["id"].as_str() == Some(escrow_id)
             {
                 if let Ok(c) = serde_json::from_value::<EscrowCard>(card_obj.clone()) {
+                    if !msg_id.is_empty() {
+                        escrow_msg_ids.insert(msg_id.clone());
+                    }
                     latest_card = Some(c);
                 }
             }
@@ -392,42 +649,100 @@ fn sync_escrow_from_chat(
         for raw_card in extract_fenced_blocks(text, "pls-escrow-card") {
             if let Ok(c) = serde_json::from_str::<EscrowCard>(&raw_card) {
                 if c.id == escrow_id {
+                    if !msg_id.is_empty() {
+                        escrow_msg_ids.insert(msg_id.clone());
+                    }
                     latest_card = Some(c);
                 }
             }
         }
         for raw_frame in extract_fenced_blocks(text, "pls-escrow") {
-            let f = EscrowFrame::from_wire_json(&raw_frame)?;
+            let f = match EscrowFrame::from_wire_json(&raw_frame) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    eprintln!(
+                        "warning: skipping malformed pls-escrow block in message {msg_id}: {err:#}"
+                    );
+                    continue;
+                }
+            };
             if f.contract_id() == escrow_id {
-                frames.push(f);
+                frames_with_sender.push((msg_id.clone(), sender_peer.clone(), f));
             }
         }
     }
 
-    if frames.is_empty() {
-        bail!(
-            "escrow {escrow_id} not found in Ghostly {} {chat_or_group}",
-            if kind == TargetKind::Group {
-                "group"
-            } else {
-                "chat"
+    let mut record_opt: Option<EscrowRecord> = None;
+    let mut start_idx = 0usize;
+    for (idx, (msg_id, sender_peer, frame)) in frames_with_sender.iter().enumerate() {
+        if matches!(frame.op, EscrowOp::Propose { .. }) {
+            match EscrowRecord::from_propose_authenticated(
+                chat_or_group,
+                frame,
+                sender_peer.as_deref(),
+            ) {
+                Ok(rec) => {
+                    if !msg_id.is_empty() {
+                        escrow_msg_ids.insert(msg_id.clone());
+                    }
+                    record_opt = Some(rec);
+                    start_idx = idx + 1;
+                    break;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "warning: skipping invalid escrow.propose in message {msg_id}: {err:#}"
+                    );
+                }
             }
-        );
-    }
-
-    let first_propose_idx = frames
-        .iter()
-        .position(|f| matches!(f.op, EscrowOp::Propose { .. }))
-        .ok_or_else(|| anyhow!("missing escrow.propose frame for {escrow_id}"))?;
-    let mut record = EscrowRecord::from_propose(chat_or_group, &frames[first_propose_idx])?;
-    for (idx, frame) in frames.iter().enumerate() {
-        if idx == first_propose_idx {
-            continue;
         }
-        record.apply_frame(frame)?;
     }
 
-    // Collect WISP 406 button presses replying to cardMsgId (or naming known escrow button IDs).
+    let mut record = match record_opt {
+        Some(rec) => rec,
+        None => load_local_record(escrow_id, chat_or_group).ok_or_else(|| {
+            anyhow!(
+                "escrow {escrow_id} not found in Ghostly {} {chat_or_group}",
+                if kind == TargetKind::Group {
+                    "group"
+                } else {
+                    "chat"
+                }
+            )
+        })?,
+    };
+
+    if let Some(cached) = load_local_record(escrow_id, chat_or_group) {
+        for aid in cached.action_msg_ids {
+            if !record.action_msg_ids.contains(&aid) {
+                record.action_msg_ids.push(aid);
+            }
+        }
+    }
+
+    for (msg_id, sender_peer, frame) in frames_with_sender.iter().skip(start_idx) {
+        match record.apply_frame_authenticated(frame, sender_peer.as_deref()) {
+            Ok(()) => {
+                if !msg_id.is_empty() {
+                    escrow_msg_ids.insert(msg_id.clone());
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "warning: ignoring rejected pls-escrow frame in message {msg_id}: {err:#}"
+                );
+            }
+        }
+    }
+
+    if let Some(cmid) = &record.card_msg_id {
+        escrow_msg_ids.insert(cmid.clone());
+    }
+    for aid in &record.action_msg_ids {
+        escrow_msg_ids.insert(aid.clone());
+    }
+
+    // Collect WISP 406 button presses strictly replying to this escrow's card or stage messages.
     let known_buttons = [
         "join_seller",
         "join_arbitrator",
@@ -442,29 +757,29 @@ fn sync_escrow_from_chat(
         "cancel",
     ];
     let mut presses = Vec::new();
-    let mut seen_replies = std::collections::BTreeSet::new();
+    let mut seen_replies = BTreeSet::new();
     for m in &msgs {
         let reply_id = m["id"].as_str().unwrap_or_default().to_string();
         if reply_id.is_empty() {
             continue;
         }
-        let target_msg = m["replyTo"]["id"].as_str();
-        let pressed_btn = m["press"]
-            .as_str()
-            .or_else(|| m["replyTo"]["button"].as_str())
-            .map(String::from)
-            .or_else(|| {
-                let _ = target_msg?;
-                let txt = m["text"].as_str()?.trim().to_ascii_lowercase();
-                known_buttons
-                    .iter()
-                    .find(|&&b| b == txt || txt == b.replace('_', " "))
-                    .map(|&b| b.to_string())
-            });
-        if let Some(btn) = pressed_btn {
-            if known_buttons.contains(&btn.as_str()) && seen_replies.insert(reply_id.clone()) {
+        let parsed = extract_pressed_button(m).or_else(|| {
+            let target_id = m["replyTo"]["id"].as_str()?;
+            let txt = m["text"].as_str()?.trim().to_ascii_lowercase();
+            let btn = known_buttons
+                .iter()
+                .find(|&&b| b == txt || txt == b.replace('_', " "))
+                .map(|&b| b.to_string())?;
+            Some((Some(target_id), btn))
+        });
+        if let Some((Some(target_msg_id), btn)) = parsed {
+            if escrow_msg_ids.contains(target_msg_id)
+                && known_buttons.contains(&btn.as_str())
+                && seen_replies.insert(reply_id.clone())
+            {
                 presses.push(ButtonPressEvent {
                     reply_id,
+                    message_id: target_msg_id.to_string(),
                     button: btn,
                     from: m["from"].as_str().unwrap_or("peer").to_string(),
                     member: m["member"].as_str().map(String::from),
@@ -542,115 +857,126 @@ async fn check_owner_gate(
     destination_summary: &str,
     confirm_or_yes: bool,
 ) -> Result<GateOutcome> {
+    // Always enforce `--owner-chat` / `PLS_OWNER_CHAT` first so `--confirm` cannot bypass it.
+    if let Some(raw_owner) = g.cfg.owner_chat.as_deref().filter(|s| !s.trim().is_empty()) {
+        let owner_chat = validate_cli_token(raw_owner, "owner-chat")?;
+        if owner_chat == escrow_chat.trim() {
+            bail!("refused (unsafe_owner_chat): --owner-chat must be your private chat with your human owner, never the escrow counterparty or group chat");
+        }
+        let owner_kind = g.detect_target(owner_chat)?;
+        if owner_kind != TargetKind::Chat {
+            bail!("refused (unsafe_owner_chat): --owner-chat must be a 1:1 paired owner chat, not a group");
+        }
+        if amount_sats <= g.cfg.auto_approve_sats {
+            if confirm_or_yes || g.cfg.auto_approve_sats > 0 {
+                return Ok(GateOutcome::Approved);
+            }
+            return Ok(GateOutcome::PreviewOnly);
+        }
+
+        let prompt_text = format!(
+            "🔒 PLS Escrow Approval Needed ({escrow_id})\n\
+             Action: {action_name} (as {})\n\
+             Network: {}\n\
+             Amount: {amount_sats} test sats (miner fee: {fee_sats} sats)\n\
+             Destination: {destination_summary}\n\
+             Tap Approve or Reject (or reply approve / reject).",
+            role.as_str(),
+            network_display_label(network)
+        );
+        let buttons = vec![
+            Wisp406Button {
+                id: "approve".into(),
+                label: "Approve".into(),
+                style: Some("primary".into()),
+            },
+            Wisp406Button {
+                id: "reject".into(),
+                label: "Reject".into(),
+                style: Some("danger".into()),
+            },
+        ];
+        let nonce = &Keys::generate().public_key().to_hex()[..8];
+        let bid = format!("pls-ok-{}-{nonce}", &escrow_id[4..12.min(escrow_id.len())]);
+        let owner_msg_id = g.send_text_or_buttons(
+            owner_chat,
+            TargetKind::Chat,
+            &prompt_text,
+            &buttons,
+            Some(&bid),
+            true,
+        )?;
+
+        if g.cfg.approval_timeout_secs == 0 {
+            return Ok(GateOutcome::PendingAsync {
+                owner_chat: owner_chat.to_string(),
+                owner_msg_id,
+            });
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(g.cfg.approval_timeout_secs);
+        loop {
+            let msgs = g.history(owner_chat, TargetKind::Chat, 50)?;
+            for m in &msgs {
+                if m["from"].as_str() != Some("peer") {
+                    continue;
+                }
+                let pressed = extract_pressed_button(m);
+                let target_mid = pressed
+                    .as_ref()
+                    .and_then(|(mid, _)| *mid)
+                    .or_else(|| m["replyTo"]["id"].as_str());
+                if target_mid != Some(owner_msg_id.as_str()) {
+                    continue;
+                }
+                let choice = pressed
+                    .map(|(_, btn)| btn)
+                    .or_else(|| m["text"].as_str().map(|s| s.trim().to_ascii_lowercase()));
+                match choice.as_deref() {
+                    Some("approve") => {
+                        let _ = g.run_json(&[
+                            "button",
+                            "update",
+                            owner_chat,
+                            &owner_msg_id,
+                            "--chosen",
+                            "approve",
+                            "--close",
+                            "--force",
+                        ]);
+                        return Ok(GateOutcome::Approved);
+                    }
+                    Some("reject") => {
+                        let _ = g.run_json(&[
+                            "button",
+                            "update",
+                            owner_chat,
+                            &owner_msg_id,
+                            "--chosen",
+                            "reject",
+                            "--close",
+                            "--force",
+                        ]);
+                        bail!(
+                            "refused (owner_rejected): owner rejected {action_name} for {escrow_id}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "pending_owner_approval: timed out waiting for owner button press on message {owner_msg_id} in {owner_chat}"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
     if confirm_or_yes {
-        return Ok(GateOutcome::Approved);
-    }
-    let Some(owner_chat) = g.cfg.owner_chat.as_deref().filter(|s| !s.trim().is_empty()) else {
-        return Ok(GateOutcome::PreviewOnly);
-    };
-    if owner_chat.trim() == escrow_chat.trim() {
-        bail!("refused (unsafe_owner_chat): --owner-chat must be your private chat with your human owner, never the escrow counterparty or group chat");
-    }
-    if amount_sats <= g.cfg.auto_approve_sats {
-        return Ok(GateOutcome::Approved);
-    }
-
-    let owner_kind = g.detect_target(owner_chat)?;
-    if owner_kind != TargetKind::Chat {
-        bail!("refused (unsafe_owner_chat): --owner-chat must be a 1:1 paired owner chat, not a group");
-    }
-
-    let prompt_text = format!(
-        "🔒 PLS Escrow Approval Needed ({escrow_id})\n\
-         Action: {action_name} (as {})\n\
-         Network: {}\n\
-         Amount: {amount_sats} test sats (miner fee: {fee_sats} sats)\n\
-         Destination: {destination_summary}\n\
-         Tap Approve or Reject (or reply approve / reject).",
-        role.as_str(),
-        network_display_label(network)
-    );
-    let buttons = vec![
-        Wisp406Button {
-            id: "approve".into(),
-            label: "Approve".into(),
-            style: Some("primary".into()),
-        },
-        Wisp406Button {
-            id: "reject".into(),
-            label: "Reject".into(),
-            style: Some("danger".into()),
-        },
-    ];
-    let bid = format!("pls-ok-{}", &escrow_id[4..12.min(escrow_id.len())]);
-    let owner_msg_id = g.send_text_or_buttons(
-        owner_chat,
-        TargetKind::Chat,
-        &prompt_text,
-        &buttons,
-        Some(&bid),
-        true,
-    )?;
-
-    if g.cfg.approval_timeout_secs == 0 {
-        return Ok(GateOutcome::PendingAsync {
-            owner_chat: owner_chat.to_string(),
-            owner_msg_id,
-        });
-    }
-
-    let deadline = Instant::now() + Duration::from_secs(g.cfg.approval_timeout_secs);
-    loop {
-        let msgs = g.history(owner_chat, TargetKind::Chat, 50)?;
-        for m in &msgs {
-            if m["from"].as_str() != Some("peer") {
-                continue;
-            }
-            let reply_to = m["replyTo"]["id"].as_str();
-            if reply_to != Some(owner_msg_id.as_str()) {
-                continue;
-            }
-            let choice = m["press"]
-                .as_str()
-                .or_else(|| m["replyTo"]["button"].as_str())
-                .or_else(|| m["text"].as_str())
-                .map(|s| s.trim().to_ascii_lowercase());
-            match choice.as_deref() {
-                Some("approve") => {
-                    let _ = g.run_json(&[
-                        "button",
-                        "update",
-                        owner_chat,
-                        &owner_msg_id,
-                        "--chosen",
-                        "approve",
-                        "--close",
-                        "--force",
-                    ]);
-                    return Ok(GateOutcome::Approved);
-                }
-                Some("reject") => {
-                    let _ = g.run_json(&[
-                        "button",
-                        "update",
-                        owner_chat,
-                        &owner_msg_id,
-                        "--chosen",
-                        "reject",
-                        "--close",
-                        "--force",
-                    ]);
-                    bail!("refused (owner_rejected): owner rejected {action_name} for {escrow_id}");
-                }
-                _ => {}
-            }
-        }
-        if Instant::now() >= deadline {
-            bail!(
-                "pending_owner_approval: timed out waiting for owner button press on message {owner_msg_id} in {owner_chat}"
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(GateOutcome::Approved)
+    } else {
+        Ok(GateOutcome::PreviewOnly)
     }
 }
 
@@ -682,11 +1008,11 @@ pub struct ProposeArgs {
     /// Confirmations required before work starts.
     #[arg(long, default_value_t = 1)]
     pub min_confirmations: u32,
-    /// Optional pinned Ghostly peer/member key for Seller (`*` allows any chat/group member to claim).
-    #[arg(long, default_value = "*")]
+    /// Optional pinned Ghostly peer/member key for Seller (`open:seller` or `*` allows any member to claim).
+    #[arg(long, default_value = "open:seller")]
     pub seller_peer: String,
-    /// Optional pinned Ghostly peer/member key for Arbitrator (`*` allows any chat/group member to claim).
-    #[arg(long, default_value = "*")]
+    /// Optional pinned Ghostly peer/member key for Arbitrator (`open:arbitrator` or `*` allows any member to claim).
+    #[arg(long, default_value = "open:arbitrator")]
     pub arbitrator_peer: String,
     /// Optional buyer refund address (defaults to your PLS Taproot wallet address).
     #[arg(long)]
@@ -729,10 +1055,13 @@ pub struct FundArgs {
     /// Optional fee rate in sat/vB.
     #[arg(long)]
     pub fee_rate: Option<f64>,
-    /// Confirm and broadcast (or trigger ownerChat WISP 406 prompt when --owner-chat is used).
+    /// Allow funding even if the Taproot safe already holds unrelated UTXOs on Esplora.
+    #[arg(long)]
+    pub shared_address: bool,
+    /// Confirm and broadcast (when --owner-chat is set, still requires owner WISP 406 approval above threshold).
     #[arg(long)]
     pub confirm: bool,
-    /// Alias for --confirm when approved interactively by the human owner.
+    /// Alias for --confirm when approved interactively without --owner-chat.
     #[arg(long)]
     pub yes: bool,
 }
@@ -754,6 +1083,9 @@ pub struct WatchArgs {
     /// Poll interval in milliseconds while waiting.
     #[arg(long, default_value_t = 1500)]
     pub poll_ms: u64,
+    /// Allow auto-completing contractSig even if the Taproot safe already holds UTXOs on Esplora.
+    #[arg(long)]
+    pub shared_address: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -764,6 +1096,9 @@ pub struct ReleaseArgs {
     /// Optional deliverable file to send and pin by SHA-256 (`deliveryDigest`).
     #[arg(long)]
     pub delivery: Option<PathBuf>,
+    /// Optional explicit proposal id (`sp_...`) to co-sign.
+    #[arg(long)]
+    pub proposal: Option<String>,
     #[arg(long)]
     pub fee_rate: Option<f64>,
     #[arg(long, default_value_t = spend::DEFAULT_MAX_FEE_PERCENT)]
@@ -779,6 +1114,9 @@ pub struct RefundArgs {
     /// Escrow contract id (`esc_...`).
     #[arg(long)]
     pub escrow: String,
+    /// Optional explicit proposal id (`sp_...`) to co-sign.
+    #[arg(long)]
+    pub proposal: Option<String>,
     #[arg(long)]
     pub fee_rate: Option<f64>,
     #[arg(long, default_value_t = spend::DEFAULT_MAX_FEE_PERCENT)]
@@ -816,6 +1154,9 @@ pub struct ArbitrateArgs {
     /// Custom split remainder output address (deducts miner fee automatically).
     #[arg(long)]
     pub rest_to: Option<String>,
+    /// Explicit arbitrator proposal id (`sp_...`) when co-signing a custom split.
+    #[arg(long)]
+    pub proposal: Option<String>,
     #[arg(long)]
     pub fee_rate: Option<f64>,
     #[arg(long, default_value_t = spend::DEFAULT_MAX_FEE_PERCENT)]
@@ -839,7 +1180,8 @@ pub async fn propose_as(id: &Identity, args: ProposeArgs, gcfg: &GhostlyConfig) 
     let chat = gcfg.require_chat(args.target_chat.as_deref())?;
     let g = GhostlyCli::new(gcfg);
     let kind = g.detect_target(chat)?;
-    let (my_peer, my_label) = g.my_peer_and_label(chat, kind)?;
+    let me_x = id.pubkey_hex();
+    let (my_peer, my_label) = g.my_peer_and_label(chat, kind, &me_x)?;
 
     let terms_hash = file_hash(&args.document)?;
     let payout = match &args.payout_address {
@@ -855,9 +1197,51 @@ pub async fn propose_as(id: &Identity, args: ProposeArgs, gcfg: &GhostlyConfig) 
         &my_peer,
         &terms_hash,
     )?;
+    let payout_sig = sign_payout_bind(
+        &id.secret_bytes(),
+        &escrow_id,
+        EscrowRole::Buyer,
+        &payout,
+        &terms_hash,
+    )?;
 
-    let terms_file_id = g.send_file_best_effort(chat, kind, &args.document);
+    let seller_peer_norm = if args.seller_peer.trim() == "*" || args.seller_peer.trim().is_empty() {
+        "open:seller".to_string()
+    } else {
+        args.seller_peer.trim().to_string()
+    };
+    let arb_peer_norm =
+        if args.arbitrator_peer.trim() == "*" || args.arbitrator_peer.trim().is_empty() {
+            "open:arbitrator".to_string()
+        } else {
+            args.arbitrator_peer.trim().to_string()
+        };
+
+    let terms_file_id = g.send_file_best_effort(chat, &args.document);
     let ts = now_ms();
+
+    let make_roles = || {
+        Box::new(ProposedRoles {
+            buyer: ProposedRoleSlot {
+                peer: my_peer.clone(),
+                label: Some(my_label.clone()),
+                xonly: Some(me_x.clone()),
+                payout_address: Some(payout.clone()),
+                payout_bind_sig: Some(payout_sig.clone()),
+                role_bind_sig: Some(bind_sig.clone()),
+                fee_sats: None,
+            },
+            seller: ProposedRoleSlot {
+                peer: seller_peer_norm.clone(),
+                ..Default::default()
+            },
+            arbitrator: ProposedRoleSlot {
+                peer: arb_peer_norm.clone(),
+                fee_sats: Some(0),
+                ..Default::default()
+            },
+        })
+    };
 
     let draft_frame = EscrowFrame::new(EscrowOp::Propose {
         id: escrow_id.clone(),
@@ -874,28 +1258,10 @@ pub async fn propose_as(id: &Identity, args: ProposeArgs, gcfg: &GhostlyConfig) 
         terms_hash: terms_hash.clone(),
         terms_file_id: terms_file_id.clone(),
         quorum: 1,
-        roles: Box::new(ProposedRoles {
-            buyer: ProposedRoleSlot {
-                peer: my_peer.clone(),
-                label: Some(my_label.clone()),
-                xonly: Some(id.pubkey_hex()),
-                payout_address: Some(payout.clone()),
-                role_bind_sig: Some(bind_sig.clone()),
-                fee_sats: None,
-            },
-            seller: ProposedRoleSlot {
-                peer: args.seller_peer.clone(),
-                ..Default::default()
-            },
-            arbitrator: ProposedRoleSlot {
-                peer: args.arbitrator_peer.clone(),
-                fee_sats: Some(0),
-                ..Default::default()
-            },
-        }),
+        roles: make_roles(),
     });
 
-    let mut rec = EscrowRecord::from_propose(chat, &draft_frame)?;
+    let mut rec = EscrowRecord::from_propose_authenticated(chat, &draft_frame, Some(&my_peer))?;
     let card = rec.to_card(None);
     let card_text = format_card_message(&card)?;
     let buttons = buttons_for_state(EscrowState::Proposed, None);
@@ -903,7 +1269,6 @@ pub async fn propose_as(id: &Identity, args: ProposeArgs, gcfg: &GhostlyConfig) 
         g.send_text_or_buttons(chat, kind, &card_text, &buttons, Some(&escrow_id), false)?;
     rec.card_msg_id = Some(card_msg_id.clone());
 
-    // Now publish the canonical `escrow.propose` frame referencing `cardMsgId`.
     let final_frame = EscrowFrame::new(EscrowOp::Propose {
         id: escrow_id.clone(),
         ts,
@@ -919,31 +1284,14 @@ pub async fn propose_as(id: &Identity, args: ProposeArgs, gcfg: &GhostlyConfig) 
         terms_hash: terms_hash.clone(),
         terms_file_id,
         quorum: 1,
-        roles: Box::new(ProposedRoles {
-            buyer: ProposedRoleSlot {
-                peer: my_peer,
-                label: Some(my_label),
-                xonly: Some(id.pubkey_hex()),
-                payout_address: Some(payout),
-                role_bind_sig: Some(bind_sig),
-                fee_sats: None,
-            },
-            seller: ProposedRoleSlot {
-                peer: args.seller_peer,
-                ..Default::default()
-            },
-            arbitrator: ProposedRoleSlot {
-                peer: args.arbitrator_peer,
-                fee_sats: Some(0),
-                ..Default::default()
-            },
-        }),
+        roles: make_roles(),
     });
     let frame_msg = format_frame_message(
         &format!("📝 [{escrow_id}] Proposed 2-of-3 Taproot escrow ({norm_net})"),
         &final_frame,
     )?;
-    g.send_text_or_buttons(chat, kind, &frame_msg, &[], None, false)?;
+    let propose_msg_id = g.send_text_or_buttons(chat, kind, &frame_msg, &[], None, false)?;
+    rec.action_msg_ids.push(propose_msg_id);
     save_local_record(&rec)?;
 
     Ok((
@@ -972,25 +1320,36 @@ async fn publish_join_for_identity(
     esplora_url: Option<&str>,
     shared_address: bool,
 ) -> Result<()> {
-    let (my_peer, my_label) = g.my_peer_and_label(&snap.record.chat_or_group, snap.target_kind)?;
     let xonly = id.pubkey_hex();
-    let effective_peer = {
+    let (my_peer, my_label) =
+        g.my_peer_and_label(&snap.record.chat_or_group, snap.target_kind, &xonly)?;
+    {
         let cur = &snap.record.role_ref(role).peer;
-        if !cur.is_empty() && cur != "*" {
-            cur.clone()
-        } else {
-            my_peer
+        if !is_unpinned_peer(cur) && cur != &my_peer {
+            bail!(
+                "refused (unauthorized_peer): role {} is pinned to Ghostly peer {cur}, cannot join as {my_peer}",
+                role.as_str()
+            );
         }
-    };
+    }
     let bind_sig = sign_role_bind(
         &id.secret_bytes(),
         &snap.record.id,
         role,
-        &effective_peer,
+        &my_peer,
         &snap.record.terms_hash,
     )?;
+    let payout_bind_sig = match &payout_address {
+        Some(pa) => Some(sign_payout_bind(
+            &id.secret_bytes(),
+            &snap.record.id,
+            role,
+            pa,
+            &snap.record.terms_hash,
+        )?),
+        None => None,
+    };
 
-    // Tentatively see if all 3 xonly keys are now present so we can compute `recomputedAddress` + `contractSig`.
     let mut probe = snap.record.clone();
     probe.role_mut(role).xonly = Some(xonly.clone());
     let (recomputed_address, contract_sig) = if probe.buyer.xonly.is_some()
@@ -1021,15 +1380,17 @@ async fn publish_join_for_identity(
         id: snap.record.id.clone(),
         ts: now_ms(),
         role,
-        peer: Some(effective_peer),
+        peer: Some(my_peer.clone()),
         label: Some(my_label),
         xonly,
         payout_address,
+        payout_bind_sig,
         role_bind_sig: bind_sig,
         recomputed_address,
         contract_sig,
     });
-    snap.record.apply_frame(&join_frame)?;
+    snap.record
+        .apply_frame_authenticated(&join_frame, Some(&my_peer))?;
     let summary = format!(
         "🔑 [{}] {} bound key{}",
         snap.record.id,
@@ -1041,7 +1402,7 @@ async fn publish_join_for_identity(
         }
     );
     let msg = format_frame_message(&summary, &join_frame)?;
-    g.send_text_or_buttons(
+    let join_msg_id = g.send_text_or_buttons(
         &snap.record.chat_or_group,
         snap.target_kind,
         &msg,
@@ -1049,6 +1410,7 @@ async fn publish_join_for_identity(
         None,
         false,
     )?;
+    snap.record.action_msg_ids.push(join_msg_id);
     save_local_record(&snap.record)?;
     Ok(())
 }
@@ -1076,33 +1438,48 @@ pub async fn join_as(
         );
     }
 
-    let pls_net = to_pls_network(&snap.record.network)?;
-    let payout = match (&args.payout_address, args.role) {
-        (Some(a), _) => Some(wallet::parse_address(a, pls_net)?.to_string()),
-        (None, EscrowRole::Buyer | EscrowRole::Seller) => Some(
-            snap.record
-                .role_ref(args.role)
-                .payout_address
-                .clone()
-                .unwrap_or_else(|| {
-                    wallet::address(&id.secret_bytes(), pls_net)
-                        .unwrap()
-                        .to_string()
-                }),
-        ),
-        (None, EscrowRole::Arbitrator) => None,
-    };
+    let me_x = id.pubkey_hex();
+    let already_signed_as_me = snap.record.role_ref(args.role).xonly.as_deref() == Some(&me_x)
+        && snap.record.role_ref(args.role).contract_sig.is_some();
 
-    publish_join_for_identity(
-        &g,
-        &mut snap,
-        id,
-        args.role,
-        payout,
-        esplora_url,
-        args.shared_address,
-    )
-    .await?;
+    if !already_signed_as_me {
+        let pls_net = to_pls_network(&snap.record.network)?;
+        let payout = match (&args.payout_address, args.role) {
+            (Some(a), _) => Some(wallet::parse_address(a, pls_net)?.to_string()),
+            (None, EscrowRole::Buyer | EscrowRole::Seller) => Some(
+                snap.record
+                    .role_ref(args.role)
+                    .payout_address
+                    .clone()
+                    .unwrap_or_else(|| {
+                        wallet::address(&id.secret_bytes(), pls_net)
+                            .unwrap()
+                            .to_string()
+                    }),
+            ),
+            (None, EscrowRole::Arbitrator) => None,
+        };
+
+        publish_join_for_identity(
+            &g,
+            &mut snap,
+            id,
+            args.role,
+            payout,
+            esplora_url,
+            args.shared_address,
+        )
+        .await?;
+    } else if let Some(explicit_pa) = &args.payout_address {
+        let pls_net = to_pls_network(&snap.record.network)?;
+        let norm_pa = wallet::parse_address(explicit_pa, pls_net)?.to_string();
+        if snap.record.role_ref(args.role).payout_address.as_deref() != Some(norm_pa.as_str()) {
+            bail!(
+                "refused (payout_address_immutable): {} payoutAddress is already locked",
+                args.role.as_str()
+            );
+        }
+    }
 
     let card = update_card_best_effort(&g, &snap, None)?;
     let mut saved_contract = None;
@@ -1155,7 +1532,6 @@ pub async fn fund(args: FundArgs, gcfg: &GhostlyConfig, esplora_url: Option<&str
     let id = identity::load()?;
     let me_x = id.pubkey_hex();
 
-    // Auto-complete our own contractSig first if all 3 keys are bound and ours was waiting.
     if let Some(role) = my_role_in(&snap.record, &me_x) {
         if snap.record.buyer.xonly.is_some()
             && snap.record.seller.xonly.is_some()
@@ -1170,14 +1546,12 @@ pub async fn fund(args: FundArgs, gcfg: &GhostlyConfig, esplora_url: Option<&str
                 role,
                 existing_payout,
                 esplora_url,
-                false,
+                args.shared_address,
             )
             .await?;
         }
     }
 
-    // If the chat still holds only the initial `Proposed` card (address: None) and no peer
-    // posted a spoofed address, refresh our own card to `Joined` now before verifying.
     let card_to_check = match &snap.latest_card {
         Some(c) if c.state == EscrowState::Proposed && c.address.is_none() => {
             update_card_best_effort(&g, &snap, None)?
@@ -1204,6 +1578,17 @@ pub async fn fund(args: FundArgs, gcfg: &GhostlyConfig, esplora_url: Option<&str
 
     let pls_net = to_pls_network(&snap.record.network)?;
     let esplora = Esplora::new(&snap.record.network, esplora_url)?;
+
+    if !args.shared_address {
+        let safe_bal = esplora.balance(&verified_addr).await?;
+        if (safe_bal.confirmed + safe_bal.unconfirmed) > 0 && snap.record.utxos.is_empty() {
+            bail!(
+                "refused (address_in_use): Taproot safe {verified_addr} already holds {} sats on the block explorer; settle the existing contract first or pass --shared-address",
+                safe_bal.confirmed + safe_bal.unconfirmed
+            );
+        }
+    }
+
     let from_addr = wallet::address(&id.secret_bytes(), pls_net)?;
     let bal = esplora.balance(&from_addr.to_string()).await?;
     let rate = match args.fee_rate {
@@ -1297,6 +1682,7 @@ pub async fn fund(args: FundArgs, gcfg: &GhostlyConfig, esplora_url: Option<&str
     let stage_buttons = buttons_for_state(EscrowState::FundedMempool, None);
     let action_msg_id =
         g.send_text_or_buttons(chat, snap.target_kind, &msg, &stage_buttons, None, false)?;
+    snap.record.action_msg_ids.push(action_msg_id.clone());
     let card = update_card_best_effort(
         &g,
         &snap,
@@ -1335,6 +1721,32 @@ fn state_rank(s: EscrowState) -> u8 {
     }
 }
 
+fn candidate_collateral_outpoints(rec: &EscrowRecord) -> Vec<(String, u32)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for u in &rec.utxos {
+        if seen.insert((u.txid.clone(), u.vout)) {
+            out.push((u.txid.clone(), u.vout));
+        }
+    }
+    for prop in &rec.active_proposals {
+        if let Some(meta) = prop.psbts_metadata.first() {
+            if let Ok(psbt) = spend::parse_psbt(&meta.psbt_hex) {
+                for inp in &psbt.unsigned_tx.input {
+                    let key = (
+                        inp.previous_output.txid.to_string(),
+                        inp.previous_output.vout,
+                    );
+                    if seen.insert(key.clone()) {
+                        out.push(key);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub async fn watch(
     args: WatchArgs,
     gcfg: &GhostlyConfig,
@@ -1361,7 +1773,6 @@ pub async fn watch_as(
             initial_press_count = Some(snap.button_presses.len());
         }
 
-        // Auto-attach our contractSig once all 3 xonly keys appear in chat.
         if let Some(id) = me {
             if let Some(role) = my_role_in(&snap.record, &id.pubkey_hex()) {
                 if snap.record.buyer.xonly.is_some()
@@ -1370,8 +1781,16 @@ pub async fn watch_as(
                     && snap.record.role_ref(role).contract_sig.is_none()
                 {
                     let payout = snap.record.role_ref(role).payout_address.clone();
-                    publish_join_for_identity(&g, &mut snap, id, role, payout, esplora_url, true)
-                        .await?;
+                    publish_join_for_identity(
+                        &g,
+                        &mut snap,
+                        id,
+                        role,
+                        payout,
+                        esplora_url,
+                        args.shared_address,
+                    )
+                    .await?;
                 }
             }
         }
@@ -1387,10 +1806,9 @@ pub async fn watch_as(
         {
             if let Some(addr) = snap.record.recomputed_address.clone() {
                 if let Ok(esplora) = Esplora::new(&snap.record.network, esplora_url) {
-                    // Check if a known collateral UTXO has been spent on-chain.
                     let mut spent_by = None;
-                    for u in &snap.record.utxos {
-                        if let Ok(Some(stxid)) = esplora.outspend(&u.txid, u.vout).await {
+                    for (txid, vout) in candidate_collateral_outpoints(&snap.record) {
+                        if let Ok(Some(stxid)) = esplora.outspend(&txid, vout).await {
                             spent_by = Some(stxid);
                             break;
                         }
@@ -1400,12 +1818,14 @@ pub async fn watch_as(
                             url: esplora.explorer_tx_url(&stxid),
                             label: Some("Settlement TX".into()),
                         });
+                        snap.record.cancel_pending = false;
                         snap.record.settlement_txid = Some(stxid);
                         snap.record.state = EscrowState::Settled;
                     } else if let Ok(bal) = esplora.balance(&addr).await {
                         let total = bal.confirmed + bal.unconfirmed;
                         if total >= snap.record.total_collateral_sats() && !bal.detailed.is_empty()
                         {
+                            snap.record.cancel_pending = false;
                             let min_confs = bal
                                 .detailed
                                 .iter()
@@ -1443,15 +1863,23 @@ pub async fn watch_as(
                                     ),
                                     &tx_frame,
                                 )?;
-                                let _ = g.send_text_or_buttons(
+                                if let Ok(mid) = g.send_text_or_buttons(
                                     chat,
                                     snap.target_kind,
                                     &msg,
                                     &[],
                                     None,
                                     false,
-                                );
+                                ) {
+                                    snap.record.action_msg_ids.push(mid);
+                                }
                             }
+                        } else if snap.record.cancel_pending
+                            && total == 0
+                            && snap.record.utxos.is_empty()
+                        {
+                            snap.record.cancel_pending = false;
+                            snap.record.state = EscrowState::Cancelled;
                         }
                     }
                 }
@@ -1488,6 +1916,7 @@ pub async fn watch_as(
                     "recomputed_address": snap.record.recomputed_address,
                     "utxos": snap.record.utxos,
                     "settlement_txid": snap.record.settlement_txid,
+                    "claimed_settlement_txid": snap.record.claimed_settlement_txid,
                     "active_proposals": snap.record.active_proposals.len(),
                     "dispute": snap.record.dispute,
                     "button_presses": snap.button_presses,
@@ -1511,6 +1940,62 @@ pub async fn watch_as(
     }
 }
 
+fn proposal_matches_expected_plan(
+    uc: &UnsignedContract,
+    prop: &ActiveProposal,
+    expected_utxos: &[pls_core::wallet::Utxo],
+    fixed_pay: &[(Address, u64)],
+    rest_to: Option<&Address>,
+) -> Result<bool> {
+    let parsed = spend::validate(uc, &prop.psbts_metadata)?;
+    let summary = spend::summarize(uc, &prop.psbts_metadata)?;
+    let tx = &parsed[0].0.unsigned_tx;
+
+    if !expected_utxos.is_empty() {
+        let actual_ins: BTreeSet<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+        let expected_ins: BTreeSet<OutPoint> = expected_utxos
+            .iter()
+            .filter_map(|u| {
+                Some(OutPoint {
+                    txid: Txid::from_str(&u.txid).ok()?,
+                    vout: u.vout,
+                })
+            })
+            .collect();
+        if actual_ins != expected_ins {
+            return Ok(false);
+        }
+    }
+
+    let expected_len = fixed_pay.len() + usize::from(rest_to.is_some());
+    if tx.output.len() != expected_len {
+        return Ok(false);
+    }
+    for (idx, (addr, sats)) in fixed_pay.iter().enumerate() {
+        if tx.output[idx].script_pubkey != addr.script_pubkey()
+            || tx.output[idx].value.to_sat() != *sats
+        {
+            return Ok(false);
+        }
+    }
+    if let Some(rest_addr) = rest_to {
+        let fixed_sum: u64 = fixed_pay.iter().map(|(_, v)| *v).sum();
+        let Some(expected_rest_sats) = summary
+            .inputs_sats
+            .checked_sub(fixed_sum + summary.fee_sats)
+        else {
+            return Ok(false);
+        };
+        let last = &tx.output[fixed_pay.len()];
+        if last.script_pubkey != rest_addr.script_pubkey()
+            || last.value.to_sat() != expected_rest_sats
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_or_propose_spend(
     gcfg: &GhostlyConfig,
@@ -1518,6 +2003,7 @@ async fn execute_or_propose_spend(
     escrow_id: &str,
     intent: SpendIntent,
     allowed_roles: &[EscrowRole],
+    explicit_proposal_id: Option<&str>,
     fixed_pay: Vec<(String, u64)>,
     rest_to_addr: Option<String>,
     delivery_file: Option<&Path>,
@@ -1550,25 +2036,112 @@ async fn execute_or_propose_spend(
     let uc = snap.record.unsigned_contract()?;
     let pls_net = to_pls_network(&snap.record.network)?;
     let esplora = Esplora::new(&snap.record.network, esplora_url)?;
+    let chain_bal = esplora.balance(&uc.collateral.multisig_address).await?;
 
-    // Check if there is an existing 1-of-2 proposal we can co-sign and finalize!
-    let candidate_existing: Option<ActiveProposal> = snap
-        .record
-        .active_proposals
+    let parsed_pay = fixed_pay
         .iter()
-        .rev()
-        .find(|p| {
+        .map(|(a, v)| Ok((wallet::parse_address(a, pls_net)?, *v)))
+        .collect::<Result<Vec<_>>>()?;
+    let parsed_rest = rest_to_addr
+        .as_deref()
+        .map(|a| wallet::parse_address(a, pls_net))
+        .transpose()?;
+    let has_expected_plan = !parsed_pay.is_empty() || parsed_rest.is_some();
+
+    let candidate_existing: Option<ActiveProposal> = if let Some(pid) = explicit_proposal_id {
+        let p = snap
+            .record
+            .active_proposals
+            .iter()
+            .rev()
+            .find(|p| p.proposal_id == pid)
+            .ok_or_else(|| anyhow!("proposal `{pid}` not found in escrow {escrow_id}"))?;
+        let intent_ok = p.intent == intent
+            || (intent == SpendIntent::DisputeAward
+                && my_role == EscrowRole::Arbitrator
+                && matches!(
+                    p.intent,
+                    SpendIntent::Release | SpendIntent::Refund | SpendIntent::DisputeAward
+                ));
+        if !intent_ok {
+            bail!(
+                "refused (intent_mismatch): proposal `{pid}` has intent {:?}, expected {:?}",
+                p.intent,
+                intent
+            );
+        }
+        if intent == SpendIntent::DisputeAward
+            && my_role != EscrowRole::Arbitrator
+            && p.proposer_role != Some(EscrowRole::Arbitrator)
+        {
+            bail!(
+                "refused (unauthorized_role): proposal `{pid}` was not signed by the bound arbitrator"
+            );
+        }
+        if has_expected_plan
+            && !proposal_matches_expected_plan(
+                &uc,
+                p,
+                &chain_bal.utxos,
+                &parsed_pay,
+                parsed_rest.as_ref(),
+            )?
+        {
+            bail!(
+                "refused (mismatched_psbt_outputs): proposal `{pid}` outputs ({:?}) do not match expected payout plan",
+                p.outputs
+            );
+        }
+        Some(p.clone())
+    } else {
+        if !has_expected_plan {
+            bail!(
+                "refused (missing_payout_plan): pass --award buyer|seller, --pay/--rest-to, or --proposal <PROPOSAL_ID> after inspecting the proposal outputs"
+            );
+        }
+        let mut matched: Option<ActiveProposal> = None;
+        for p in snap.record.active_proposals.iter().rev() {
             let intent_ok = p.intent == intent
                 || (intent == SpendIntent::DisputeAward
+                    && my_role == EscrowRole::Arbitrator
                     && matches!(
                         p.intent,
                         SpendIntent::Release | SpendIntent::Refund | SpendIntent::DisputeAward
                     ));
-            intent_ok
-                && spend::continue_sign(&uc, &id.secret_bytes(), &p.psbts_metadata, max_fee_percent)
-                    .is_ok()
-        })
-        .cloned();
+            if !intent_ok {
+                continue;
+            }
+            if intent == SpendIntent::DisputeAward
+                && my_role != EscrowRole::Arbitrator
+                && p.proposer_role != Some(EscrowRole::Arbitrator)
+            {
+                continue;
+            }
+            if spend::continue_sign(&uc, &id.secret_bytes(), &p.psbts_metadata, max_fee_percent)
+                .is_err()
+            {
+                continue;
+            }
+            if proposal_matches_expected_plan(
+                &uc,
+                p,
+                &chain_bal.utxos,
+                &parsed_pay,
+                parsed_rest.as_ref(),
+            )? {
+                matched = Some(p.clone());
+                break;
+            } else if p.intent == intent {
+                bail!(
+                    "refused (mismatched_psbt_outputs): active {:?} proposal `{}` pays {:?}, which does not match expected recipient payout; refusing blind co-sign",
+                    p.intent,
+                    p.proposal_id,
+                    p.outputs
+                );
+            }
+        }
+        matched
+    };
 
     if let Some(existing) = candidate_existing {
         let signed = spend::continue_sign(
@@ -1639,14 +2212,29 @@ async fn execute_or_propose_spend(
             .broadcast(&bitcoin::consensus::encode::serialize_hex(&tx))
             .await?;
 
+        let ts = now_ms();
+        let settled_sig = sign_settled(
+            &id.secret_bytes(),
+            &snap.record.id,
+            ts,
+            my_role,
+            &existing.proposal_id,
+            intent,
+            &b.txid,
+        )?;
         let settled_frame = EscrowFrame::new(EscrowOp::Settled {
             id: snap.record.id.clone(),
-            ts: now_ms(),
+            ts,
+            by: my_role,
             proposal_id: existing.proposal_id.clone(),
             resolution: intent,
             settlement_txid: b.txid.clone(),
+            sig: settled_sig,
         });
         snap.record.apply_frame(&settled_frame)?;
+        // `esplora.broadcast` just confirmed acceptance on-chain, so mark local state `Settled`.
+        snap.record.settlement_txid = Some(b.txid.clone());
+        snap.record.state = EscrowState::Settled;
         let msg = format_frame_message(
             &format!(
                 "✅ [{}] Escrow settled on-chain: {}",
@@ -1654,7 +2242,9 @@ async fn execute_or_propose_spend(
             ),
             &settled_frame,
         )?;
-        g.send_text_or_buttons(chat, snap.target_kind, &msg, &[], None, false)?;
+        let settled_msg_id =
+            g.send_text_or_buttons(chat, snap.target_kind, &msg, &[], None, false)?;
+        snap.record.action_msg_ids.push(settled_msg_id);
         let card = update_card_best_effort(
             &g,
             &snap,
@@ -1683,28 +2273,24 @@ async fn execute_or_propose_spend(
         ));
     }
 
-    // Otherwise start a new 1-of-2 PSBT proposal.
-    let bal = esplora.balance(&uc.collateral.multisig_address).await?;
-    if bal.utxos.is_empty() {
+    if intent == SpendIntent::DisputeAward && my_role != EscrowRole::Arbitrator {
+        bail!(
+            "refused (unauthorized_role): only the bound arbitrator may initiate a new dispute_award proposal"
+        );
+    }
+
+    if chain_bal.utxos.is_empty() {
         bail!("the escrow collateral safe has no UTXOs on the block explorer yet");
     }
     let rate = match fee_rate {
         Some(r) => r,
         None => esplora.fee_rate(6).await?,
     };
-    let parsed_pay = fixed_pay
-        .iter()
-        .map(|(a, v)| Ok((wallet::parse_address(a, pls_net)?, *v)))
-        .collect::<Result<Vec<_>>>()?;
-    let parsed_rest = rest_to_addr
-        .as_deref()
-        .map(|a| wallet::parse_address(a, pls_net))
-        .transpose()?;
 
     let metas = spend::start(
         &uc,
         &id.secret_bytes(),
-        &bal.utxos,
+        &chain_bal.utxos,
         &Plan {
             pay: parsed_pay,
             rest_to: parsed_rest,
@@ -1773,7 +2359,7 @@ async fn execute_or_propose_spend(
     let (delivery_digest, delivery_file_id) = match delivery_file {
         Some(path) => {
             let h = file_hash(path)?;
-            let fid = g.send_file_best_effort(chat, snap.target_kind, path);
+            let fid = g.send_file_best_effort(chat, path);
             (Some(h), fid)
         }
         None => (None, None),
@@ -1812,6 +2398,7 @@ async fn execute_or_propose_spend(
     let stage_buttons = buttons_for_state(EscrowState::Settling, Some(intent));
     let action_msg_id =
         g.send_text_or_buttons(chat, snap.target_kind, &msg, &stage_buttons, None, false)?;
+    snap.record.action_msg_ids.push(action_msg_id.clone());
     let card = update_card_best_effort(&g, &snap, None)?;
     save_local_record(&snap.record)?;
 
@@ -1825,7 +2412,7 @@ async fn execute_or_propose_spend(
             "state": snap.record.state,
             "proposal": summary,
             "card": card,
-            "next": "Counterparty (or Arbitrator in a dispute) runs the matching release/refund/arbitrate command with --confirm to co-sign and broadcast."
+            "next": "Counterparty (or Arbitrator in a dispute) runs the matching release/refund/arbitrate command with --confirm (and --proposal <id> for custom splits) to co-sign and broadcast."
         }),
         format!(
             "Published 1/2 signed proposal {proposal_id} ({out_desc}, fee {} sats).",
@@ -1870,6 +2457,7 @@ pub async fn release(
         &args.escrow,
         SpendIntent::Release,
         &[EscrowRole::Buyer, EscrowRole::Seller],
+        args.proposal.as_deref(),
         vec![],
         Some(seller_addr),
         args.delivery.as_deref(),
@@ -1901,6 +2489,7 @@ pub async fn refund(
         &args.escrow,
         SpendIntent::Refund,
         &[EscrowRole::Buyer, EscrowRole::Seller],
+        args.proposal.as_deref(),
         vec![],
         Some(buyer_addr),
         None,
@@ -1932,7 +2521,7 @@ pub async fn dispute(args: DisputeArgs, gcfg: &GhostlyConfig) -> Result<Out> {
             .unwrap_or("evidence")
             .to_string();
         let file_id = g
-            .send_file_best_effort(chat, snap.target_kind, path)
+            .send_file_best_effort(chat, path)
             .unwrap_or_else(|| format!("local_{}", &sha256[..12]));
         evidence_refs.push(EvidenceRef {
             file_id,
@@ -1942,9 +2531,18 @@ pub async fn dispute(args: DisputeArgs, gcfg: &GhostlyConfig) -> Result<Out> {
         });
     }
 
+    let ts = now_ms();
+    let sig = sign_dispute(
+        &id.secret_bytes(),
+        &snap.record.id,
+        ts,
+        role,
+        &args.reason,
+        &evidence_refs,
+    )?;
     let dispute_frame = EscrowFrame::new(EscrowOp::Dispute {
         id: snap.record.id.clone(),
-        ts: now_ms(),
+        ts,
         opened_by: role,
         reason: args.reason.clone(),
         requested_split: vec![RequestedSplit {
@@ -1952,6 +2550,7 @@ pub async fn dispute(args: DisputeArgs, gcfg: &GhostlyConfig) -> Result<Out> {
             sats: snap.record.total_collateral_sats(),
         }],
         evidence: evidence_refs.clone(),
+        sig,
     });
     snap.record.apply_frame(&dispute_frame)?;
     let msg = format_frame_message(
@@ -1966,6 +2565,7 @@ pub async fn dispute(args: DisputeArgs, gcfg: &GhostlyConfig) -> Result<Out> {
     let stage_buttons = buttons_for_state(EscrowState::Disputed, None);
     let action_msg_id =
         g.send_text_or_buttons(chat, snap.target_kind, &msg, &stage_buttons, None, false)?;
+    snap.record.action_msg_ids.push(action_msg_id.clone());
     let card = update_card_best_effort(&g, &snap, None)?;
     save_local_record(&snap.record)?;
 
@@ -2024,20 +2624,19 @@ pub async fn arbitrate(
             bail!("arbitrator cannot award the collateral to itself")
         }
         (None, Some(r)) => Some(r.clone()),
-        (None, None) if fixed.is_empty() && snap.record.active_proposals.is_empty() => {
-            bail!("give --award buyer|seller, or --pay / --rest-to")
+        (None, None) if fixed.is_empty() && args.proposal.is_none() => {
+            bail!(
+                "refused (missing_payout_plan): pass --award buyer|seller, --pay/--rest-to, or --proposal <PROPOSAL_ID>"
+            )
         }
         (None, None) => None,
     };
 
-    // Note: Arbitrator initiates or finalizes; if Arbitrator initiated a custom split,
-    // Buyer or Seller can run `arbitrate --escrow <id> --confirm` to co-sign & broadcast!
-    let allowed = if snap
-        .record
-        .active_proposals
-        .iter()
-        .any(|p| p.intent == SpendIntent::DisputeAward)
-    {
+    // Only allow Buyer/Seller to co-sign when a genuine Arbitrator-signed DisputeAward proposal exists.
+    let has_arb_signed_award = snap.record.active_proposals.iter().any(|p| {
+        p.intent == SpendIntent::DisputeAward && p.proposer_role == Some(EscrowRole::Arbitrator)
+    });
+    let allowed = if has_arb_signed_award {
         vec![
             EscrowRole::Arbitrator,
             EscrowRole::Buyer,
@@ -2061,6 +2660,7 @@ pub async fn arbitrate(
         &args.escrow,
         SpendIntent::DisputeAward,
         &allowed,
+        args.proposal.as_deref(),
         fixed,
         rest,
         None,
@@ -2071,12 +2671,334 @@ pub async fn arbitrate(
     .await
 }
 
+// ---------- Native Ghostly Marketplace (`pls --via ghostly --chat <c> market ...`) ----------
+
+fn listing_type_str(t: ListingType) -> &'static str {
+    match t {
+        ListingType::Offer => "offer",
+        ListingType::Request => "request",
+        ListingType::Arbitrator => "arbitrator",
+    }
+}
+
+fn fetch_all_market_messages(
+    g: &GhostlyCli<'_>,
+    chat_or_group: &str,
+    kind: TargetKind,
+) -> Result<Vec<Value>> {
+    let mut pages: Vec<Vec<Value>> = Vec::new();
+    let mut before_cursor: Option<String> = None;
+
+    for _ in 0..MAX_HISTORY_PAGES {
+        let (page, more) = g.history_page(
+            chat_or_group,
+            kind,
+            HISTORY_PAGE_SIZE,
+            before_cursor.as_deref(),
+        )?;
+        if page.is_empty() {
+            break;
+        }
+        let oldest_id = page
+            .first()
+            .and_then(|m| m["id"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        pages.push(page);
+        if !more || oldest_id.is_none() || oldest_id == before_cursor {
+            break;
+        }
+        before_cursor = oldest_id;
+    }
+
+    pages.reverse();
+    let mut seen_ids = BTreeSet::new();
+    let mut all = Vec::new();
+    for page in pages {
+        for m in page {
+            if let Some(id) = m["id"].as_str() {
+                if !id.is_empty() && !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            all.push(m);
+        }
+    }
+    Ok(all)
+}
+
+fn collect_verified_market_listings(
+    g: &GhostlyCli<'_>,
+    chat_or_group: &str,
+    kind: TargetKind,
+    pctx: &PeerContext,
+) -> Result<Vec<(usize, GhostlyMarketEnvelope)>> {
+    let msgs = fetch_all_market_messages(g, chat_or_group, kind)?;
+    let mut latest_by_key: BTreeMap<(String, String), (u64, usize, GhostlyMarketEnvelope)> =
+        BTreeMap::new();
+
+    for (seq, m) in msgs.iter().enumerate() {
+        let msg_id = m["id"].as_str().unwrap_or_default();
+        let sender_peer = sender_peer_of(m, kind, pctx);
+        let Some(text) = m["text"].as_str() else {
+            continue;
+        };
+        for raw in extract_fenced_blocks(text, "pls-market") {
+            let env = match GhostlyMarketEnvelope::from_wire_json(&raw) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    eprintln!(
+                        "warning: skipping invalid pls-market listing in message {msg_id}: {err:#}"
+                    );
+                    continue;
+                }
+            };
+            if let (Some(claimed_peer), Some(actual_peer)) =
+                (env.ghostly_peer.as_deref(), sender_peer.as_deref())
+            {
+                if !claimed_peer.is_empty() && claimed_peer != actual_peer {
+                    eprintln!(
+                        "warning: skipping pls-market listing {} in message {msg_id}: ghostlyPeer `{claimed_peer}` != authenticated sender `{actual_peer}`",
+                        env.id
+                    );
+                    continue;
+                }
+            }
+            let key = (env.author_xonly.clone(), env.id.clone());
+            let rank = (env.created_at, seq);
+            let should_replace = match latest_by_key.get(&key) {
+                Some((prev_ts, prev_seq, _)) => rank >= (*prev_ts, *prev_seq),
+                None => true,
+            };
+            if should_replace {
+                latest_by_key.insert(key, (env.created_at, seq, env));
+            }
+        }
+    }
+
+    let mut items: Vec<(u64, usize, GhostlyMarketEnvelope)> = latest_by_key.into_values().collect();
+    items.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    Ok(items.into_iter().map(|(_, seq, env)| (seq, env)).collect())
+}
+
+pub async fn market(cmd: MarketCmd, gcfg: &GhostlyConfig) -> Result<Out> {
+    let chat = gcfg.require_chat(None)?;
+    let g = GhostlyCli::new(gcfg);
+    let kind = g.detect_target(chat)?;
+    let local_xonly = identity::load().ok().map(|id| id.pubkey_hex());
+    let pctx = g.peer_context(chat, kind, local_xonly.as_deref())?;
+
+    match cmd {
+        MarketCmd::Post {
+            r#type,
+            title,
+            summary,
+            description,
+            price_sats,
+            id,
+        } => {
+            let me = identity::load()?;
+            let me_x = me.pubkey_hex();
+            let (my_peer, _) = g.my_peer_and_label(chat, kind, &me_x)?;
+            let listing_id = match id {
+                Some(explicit) => {
+                    if !is_valid_market_id(&explicit) {
+                        bail!(
+                            "invalid market listing id `{explicit}`; expected pls-<4..48 lowercase alphanumeric, _, or - chars>"
+                        );
+                    }
+                    explicit
+                }
+                None => generate_market_id(),
+            };
+            let lt_str = listing_type_str(r#type.into());
+            let env = GhostlyMarketEnvelope::sign_new(
+                &me.secret_bytes(),
+                listing_id.clone(),
+                lt_str,
+                title,
+                summary,
+                description,
+                price_sats,
+                "active",
+                Some(my_peer.clone()),
+                now_secs(),
+            )?;
+            let price_label = env
+                .price_sats
+                .map(|s| format!(" · {s} test sats"))
+                .unwrap_or_default();
+            let header = format!(
+                "📢 [{}] {}: {}{}",
+                env.id,
+                env.listing_type.to_uppercase(),
+                env.title,
+                price_label
+            );
+            let body = format_market_message(&header, &env)?;
+            let msg_id = g.send_text_or_buttons(chat, kind, &body, &[], None, false)?;
+            let author_npub = to_npub(&env.author_xonly)?;
+            Ok((
+                json!({
+                    "id": env.id,
+                    "chat": chat,
+                    "message_id": msg_id,
+                    "author": author_npub,
+                    "author_npub": author_npub,
+                    "author_xonly": env.author_xonly,
+                    "ghostly_peer": env.ghostly_peer,
+                    "listing": {
+                        "id": env.id,
+                        "type": env.listing_type,
+                        "title": env.title,
+                        "summary": env.summary,
+                        "description": env.description,
+                        "price_sats": env.price_sats,
+                        "status": env.status,
+                    },
+                    "envelope": env,
+                }),
+                format!("Listed \"{}\" in {chat} (id {})", env.title, env.id),
+            ))
+        }
+        MarketCmd::List {
+            r#type,
+            search,
+            by,
+            limit,
+        } => {
+            let want_type = r#type.map(|t| listing_type_str(t.into()));
+            let want_by_xonly = match &by {
+                Some(b) => normalize_pubkey(b).ok(),
+                None => None,
+            };
+            let words: Vec<String> = search
+                .map(|s| {
+                    s.to_lowercase()
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let entries = collect_verified_market_listings(&g, chat, kind, &pctx)?;
+            let mut list = Vec::new();
+            let mut text = String::new();
+
+            for (_seq, env) in entries {
+                if env.status != "active" {
+                    continue;
+                }
+                if let Some(wt) = want_type {
+                    if env.listing_type != wt {
+                        continue;
+                    }
+                }
+                if let Some(raw_by) = &by {
+                    let matches_by = want_by_xonly
+                        .as_deref()
+                        .map(|wx| wx == env.author_xonly)
+                        .unwrap_or(false)
+                        || env.ghostly_peer.as_deref() == Some(raw_by.as_str());
+                    if !matches_by {
+                        continue;
+                    }
+                }
+                let hay =
+                    format!("{} {} {}", env.title, env.summary, env.description).to_lowercase();
+                if !words.iter().all(|w| hay.contains(w)) {
+                    continue;
+                }
+                let author_npub = to_npub(&env.author_xonly)?;
+                text.push_str(&format!(
+                    "{}: {}{}\n  {}\n  by {} (xonly: {}, peer: {}, id: {})\n",
+                    env.listing_type,
+                    env.title,
+                    env.price_sats
+                        .map(|p| format!(" - {p} sats"))
+                        .unwrap_or_default(),
+                    env.summary,
+                    author_npub,
+                    env.author_xonly,
+                    env.ghostly_peer.as_deref().unwrap_or("unpinned"),
+                    env.id
+                ));
+                list.push(json!({
+                    "author": author_npub,
+                    "author_npub": author_npub,
+                    "author_xonly": env.author_xonly,
+                    "ghostly_peer": env.ghostly_peer,
+                    "created_at": env.created_at,
+                    "listing": {
+                        "id": env.id,
+                        "type": env.listing_type,
+                        "title": env.title,
+                        "summary": env.summary,
+                        "description": env.description,
+                        "price_sats": env.price_sats,
+                        "status": env.status,
+                    },
+                }));
+                if list.len() >= limit {
+                    break;
+                }
+            }
+            if list.is_empty() {
+                text = "No listings found.".into();
+            }
+            Ok((json!({ "chat": chat, "listings": list }), text))
+        }
+        MarketCmd::Close { id } => {
+            if !is_valid_market_id(&id) {
+                bail!("invalid market listing id `{id}`");
+            }
+            let me = identity::load()?;
+            let me_x = me.pubkey_hex();
+            let (my_peer, _) = g.my_peer_and_label(chat, kind, &me_x)?;
+            let entries = collect_verified_market_listings(&g, chat, kind, &pctx)?;
+            let existing = entries
+                .into_iter()
+                .map(|(_, e)| e)
+                .find(|e| e.author_xonly == me_x && e.id == id)
+                .ok_or_else(|| anyhow!("no listing of yours with id `{id}` in {chat}"))?;
+
+            let closed_at = now_secs().max(existing.created_at + 1);
+            let closed_env = GhostlyMarketEnvelope::sign_new(
+                &me.secret_bytes(),
+                id.clone(),
+                &existing.listing_type,
+                existing.title.clone(),
+                existing.summary,
+                existing.description,
+                existing.price_sats,
+                "closed",
+                Some(my_peer),
+                closed_at,
+            )?;
+            let msg = format_market_message(
+                &format!("🔒 [{id}] Closed listing: {}", closed_env.title),
+                &closed_env,
+            )?;
+            let msg_id = g.send_text_or_buttons(chat, kind, &msg, &[], None, false)?;
+            Ok((
+                json!({
+                    "id": id,
+                    "chat": chat,
+                    "message_id": msg_id,
+                    "status": "closed",
+                }),
+                format!("Closed listing {id}"),
+            ))
+        }
+    }
+}
+
 // ---------- Local loopback Ghostly CLI simulator (for `pls demo --via ghostly` & tests) ----------
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct MockStore {
     next_seq: u64,
-    messages: std::collections::BTreeMap<String, Vec<MockMessage>>,
+    messages: BTreeMap<String, Vec<MockMessage>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2120,6 +3042,18 @@ pub fn create_loopback_ghostly_shim(dir: &Path) -> Result<PathBuf> {
     }
 }
 
+fn mock_chat_z32_pair(target: &str, profile: &str) -> (String, String) {
+    let my_z32 = format!("z32_{profile}");
+    let rest = target.strip_prefix("chat_").unwrap_or(target);
+    let parts: Vec<&str> = rest.split('_').filter(|p| !p.is_empty()).collect();
+    let other = parts
+        .iter()
+        .copied()
+        .find(|&p| p != profile && p != "owner")
+        .unwrap_or("peer");
+    (my_z32, format!("z32_{other}"))
+}
+
 /// Deterministic stateful implementation of the Ghostly CLI JSON contract used
 /// by `pls __mock-ghostly` during `pls demo --via ghostly` and local harnesses.
 pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
@@ -2133,7 +3067,9 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
     let mut chosen: Option<String> = None;
     let mut close = false;
     let mut text_opt: Option<String> = None;
+    let mut use_stdin = false;
     let mut reply_opt: Option<String> = None;
+    let mut before_opt: Option<String> = None;
     let mut limit: usize = 200;
 
     let mut i = 0;
@@ -2186,6 +3122,7 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
                 }
             }
             "--close" => close = true,
+            "--stdin" => use_stdin = true,
             "--text" => {
                 i += 1;
                 if i < raw_args.len() {
@@ -2196,6 +3133,12 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
                 i += 1;
                 if i < raw_args.len() {
                     reply_opt = Some(raw_args[i].clone());
+                }
+            }
+            "--before" => {
+                i += 1;
+                if i < raw_args.len() {
+                    before_opt = Some(raw_args[i].clone());
                 }
             }
             "--limit" => {
@@ -2211,6 +3154,11 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
             other => pos.push(other.to_string()),
         }
         i += 1;
+    }
+    if use_stdin {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        text_opt = Some(buf);
     }
     for (bid, st) in styles {
         if let Some(b) = buttons.iter_mut().find(|b| b.id == bid) {
@@ -2240,47 +3188,113 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
 
     let words: Vec<&str> = pos.iter().map(|s| s.as_str()).collect();
     match words.as_slice() {
+        // Matches real `ghostly status` (`packages/cli/src/api.ts:148`): NO `"peer"` field!
         ["status"] => Ok(json!({
             "version": "1.16.0",
             "profile": profile,
-            "peer": format!("peer:{profile}"),
+            "mode": "daemon",
             "name": cap_name,
             "online": true,
             "chats": 1,
             "groups": 1,
         })),
         ["group", "list"] => Ok(json!({
-            "groups": [{
-                "id": "grp_practice",
-                "name": "PLS Practice Group",
-                "members": [
-                    { "key": "peer:you", "nick": "You", "me": profile == "you" },
-                    { "key": "peer:ana", "nick": "Ana", "me": profile == "ana" },
-                    { "key": "peer:leo", "nick": "Leo", "me": profile == "leo" },
-                ]
-            }]
+            "groups": [
+                {
+                    "id": "grp_practice",
+                    "name": "PLS Practice Group",
+                    "me": format!("peer:{profile}"),
+                    "members": [
+                        { "key": "peer:you", "name": "You", "me": profile == "you" },
+                        { "key": "peer:ana", "name": "Ana", "me": profile == "ana" },
+                        { "key": "peer:leo", "name": "Leo", "me": profile == "leo" },
+                        { "key": "peer:mallory", "name": "Mallory", "me": profile == "mallory" },
+                    ]
+                },
+                {
+                    "id": "grp_market",
+                    "name": "PLS Marketplace",
+                    "me": format!("peer:{profile}"),
+                    "members": [
+                        { "key": "peer:you", "name": "You", "me": profile == "you" },
+                        { "key": "peer:ana", "name": "Ana", "me": profile == "ana" },
+                        { "key": "peer:leo", "name": "Leo", "me": profile == "leo" },
+                        { "key": "peer:mallory", "name": "Mallory", "me": profile == "mallory" },
+                    ]
+                }
+            ]
         })),
-        ["chat", "history", target] | ["group", "history", target] => {
+        ["chat", "show", target] => {
+            if target.starts_with("grp_") {
+                bail!("no 1:1 chat {target}");
+            }
+            let (_mine, remote) = mock_chat_z32_pair(target, &profile);
+            Ok(json!({
+                "id": target,
+                "name": target,
+                "peer": remote,
+                "live": true,
+            }))
+        }
+        ["engine", "getState"] => {
+            let mut links = Vec::new();
+            for k in store.messages.keys() {
+                if !k.starts_with("grp_") {
+                    let (mine, remote) = mock_chat_z32_pair(k, &profile);
+                    links.push(json!({
+                        "id": k,
+                        "myPubKeyZ32": mine,
+                        "peerPubKeyZ32": remote,
+                    }));
+                }
+            }
+            // Always expose standard 1:1 test links even before first message.
+            for k in ["chat_owner_miguel", "chat_you_ana"] {
+                if !links.iter().any(|l| l["id"].as_str() == Some(k)) {
+                    let (mine, remote) = mock_chat_z32_pair(k, &profile);
+                    links.push(json!({
+                        "id": k,
+                        "myPubKeyZ32": mine,
+                        "peerPubKeyZ32": remote,
+                    }));
+                }
+            }
+            Ok(json!({ "links": links }))
+        }
+        ["chat", "history", target] => {
+            if target.starts_with("grp_") {
+                bail!("no 1:1 chat {target}");
+            }
             let list = store.messages.get(*target).cloned().unwrap_or_default();
-            let start = list.len().saturating_sub(limit);
-            let rendered: Vec<Value> = list[start..]
+            let end = match &before_opt {
+                Some(bid) => list
+                    .iter()
+                    .position(|m| &m.id == bid)
+                    .ok_or_else(|| anyhow!("No message {bid}"))?,
+                None => list.len(),
+            };
+            let start = end.saturating_sub(limit);
+            let more = start > 0;
+            let rendered: Vec<Value> = list[start..end]
                 .iter()
                 .map(|m| {
                     let mut obj = json!({
                         "id": m.id,
                         "chat": target,
                         "from": if m.author == profile { "me" } else { "peer" },
-                        "member": format!("peer:{}", m.author),
-                        "nick": m.author,
                         "text": m.text,
                         "timestamp": m.timestamp,
                         "edits": m.edits,
                     });
                     if let Some(rid) = &m.reply_to_id {
                         obj["replyTo"] = json!({ "id": rid, "button": m.reply_button });
-                    }
-                    if let Some(b) = &m.reply_button {
-                        obj["press"] = json!(b);
+                        if let Some(b) = &m.reply_button {
+                            obj["press"] = json!({
+                                "messageId": rid,
+                                "button": b,
+                                "label": m.text,
+                            });
+                        }
                     }
                     if !m.buttons.is_empty() {
                         obj["card"] = json!({
@@ -2293,7 +3307,54 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
                     obj
                 })
                 .collect();
-            Ok(json!({ "messages": rendered }))
+            Ok(json!({ "messages": rendered, "more": more }))
+        }
+        ["group", "history", target] => {
+            let list = store.messages.get(*target).cloned().unwrap_or_default();
+            let end = match &before_opt {
+                Some(bid) => list
+                    .iter()
+                    .position(|m| &m.id == bid)
+                    .ok_or_else(|| anyhow!("No message {bid}"))?,
+                None => list.len(),
+            };
+            let start = end.saturating_sub(limit);
+            let more = start > 0;
+            let rendered: Vec<Value> = list[start..end]
+                .iter()
+                .map(|m| {
+                    let mut obj = json!({
+                        "id": m.id,
+                        "group": target,
+                        "from": if m.author == profile { "me" } else { "peer" },
+                        "member": format!("peer:{}", m.author),
+                        "nick": m.author,
+                        "text": m.text,
+                        "timestamp": m.timestamp,
+                        "edits": m.edits,
+                    });
+                    if let Some(rid) = &m.reply_to_id {
+                        obj["replyTo"] = json!({ "id": rid, "button": m.reply_button });
+                        if let Some(b) = &m.reply_button {
+                            obj["press"] = json!({
+                                "messageId": rid,
+                                "button": b,
+                                "label": m.text,
+                            });
+                        }
+                    }
+                    if !m.buttons.is_empty() {
+                        obj["card"] = json!({
+                            "kind": "buttons",
+                            "buttons": m.buttons,
+                            "chosen": m.chosen,
+                            "closed": m.closed,
+                        });
+                    }
+                    obj
+                })
+                .collect();
+            Ok(json!({ "messages": rendered, "more": more }))
         }
         ["send", target, rest @ ..] | ["group", "send", target, rest @ ..] => {
             store.next_seq += 1;
@@ -2412,7 +3473,7 @@ pub fn mock_ghostly_exec(raw_args: &[String]) -> Result<Value> {
                 "replyId": reply_id,
             }))
         }
-        ["file", "send", target, path] | ["group", "file", "send", target, path] => {
+        ["file", "send", target, path] => {
             store.next_seq += 1;
             let fid = format!("pf_mock_{}", store.next_seq);
             let mid = format!("m_{}", store.next_seq);

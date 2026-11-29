@@ -290,7 +290,7 @@ impl TestRig {
             ghostly_home,
             esplora: MockEsplora::start(),
         };
-        for who in ["you", "ana", "leo"] {
+        for who in ["you", "ana", "leo", "mallory"] {
             let out = rig.pls(who, &["keys", "init"]);
             assert_eq!(out["ok"], true, "keys init {who}: {out}");
         }
@@ -796,6 +796,25 @@ fn dispute_and_arbitrator_split_ruling_end_to_end() {
     );
     assert_eq!(arb1["published"], true);
     assert_eq!(arb1["broadcast"], false);
+    let arb_prop_id = arb1["proposal_id"].as_str().unwrap().to_string();
+
+    // Blind co-sign without `--proposal` or expected payout plan is refused!
+    let (blind_ok, blind_err) = rig.pls_raw(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "arbitrate",
+            "--escrow",
+            &escrow_id,
+            "--confirm",
+        ],
+    );
+    assert!(!blind_ok);
+    assert!(blind_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("missing_payout_plan"));
 
     let arb2 = rig.pls(
         "you",
@@ -805,6 +824,8 @@ fn dispute_and_arbitrator_split_ruling_end_to_end() {
             "arbitrate",
             "--escrow",
             &escrow_id,
+            "--proposal",
+            &arb_prop_id,
             "--confirm",
         ],
     );
@@ -842,7 +863,7 @@ fn security_gates_mainnet_tampered_address_and_zero_nostr_leak() {
     }
 
     // 2. Nostr-only subcommands refuse when `--via ghostly` is set.
-    let (nostr_ok, nostr_err) = rig.pls_raw("you", &["market", "list"]);
+    let (nostr_ok, nostr_err) = rig.pls_raw("you", &["msg", "inbox"]);
     assert!(!nostr_ok);
     assert!(nostr_err["error"]
         .as_str()
@@ -1121,4 +1142,671 @@ fn cooperative_refund_owner_rejection_and_ghostly_demo() {
     assert_eq!(ref2["broadcast"], true);
     assert_eq!(ref2["state"], "settled");
     assert_eq!(ref2["spend"]["outputs"][0]["address"], buyer_wallet);
+}
+
+#[test]
+fn adversarial_payout_redirection_owner_gate_confirm_and_address_reuse() {
+    let rig = TestRig::new("adv_r2");
+    let deal = rig.write_file("deal.txt", b"Adversarial round-2 regression checks.\n");
+
+    // 1. CLI option-injection flags in `--chat` / `--owner-chat` are rejected before running ghostly.
+    let (flag_ok, flag_err) = rig.pls_raw(
+        "you",
+        &[
+            "--chat=--profile=mallory",
+            "propose",
+            "--title",
+            "Bad Chat",
+            "--amount",
+            "40000",
+            "--document",
+            deal.to_str().unwrap(),
+        ],
+    );
+    assert!(!flag_ok);
+    assert!(flag_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("must not start with `-`"));
+
+    let buyer_wallet = rig.pls("you", &["wallet", "address", "--network", "bitcoin_signet"])
+        ["address"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mallory_wallet = rig.pls(
+        "mallory",
+        &["wallet", "address", "--network", "bitcoin_signet"],
+    )["address"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.esplora
+        .fund_address(&buyer_wallet, &"dd".repeat(32), 0, 120_000, true);
+
+    // 2. Propose, bind all 3 keys, and verify `address_in_use` blocks both `watch` auto-sign and `fund`.
+    let prop = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "propose",
+            "--title",
+            "Hijack Defense",
+            "--amount",
+            "50000",
+            "--document",
+            deal.to_str().unwrap(),
+            "--network",
+            "mutinynet",
+        ],
+    );
+    let escrow_id = prop["escrow_id"].as_str().unwrap().to_string();
+
+    // Confirm `--stdin` was used on `ghostly` send calls (no fenced payload leaked in argv).
+    let call_log = fs::read_to_string(rig.dir.join("ghostly-calls.log")).unwrap();
+    assert!(call_log.contains("--stdin"), "{call_log}");
+    assert!(!call_log.contains("pls-escrow"), "{call_log}");
+
+    rig.pls(
+        "ana",
+        &[
+            "--chat",
+            "grp_practice",
+            "join",
+            "--escrow",
+            &escrow_id,
+            "--role",
+            "seller",
+            "--document",
+            deal.to_str().unwrap(),
+        ],
+    );
+
+    // Compute the 3-party safe address and pre-fund it with an unrelated UTXO before Leo/Buyer finish!
+    let k_you = rig.pls("you", &["keys", "show"])["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let k_ana = rig.pls("ana", &["keys", "show"])["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let k_leo = rig.pls("leo", &["keys", "show"])["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let uc = pls_core::contract::UnsignedContract::new(pls_core::contract::NewContract {
+        file_hash: pls_core::keys::encode_hex(&pls_core::hash::hash_bytes(
+            b"Adversarial round-2 regression checks.\n",
+        )),
+        clients: vec![k_you, k_ana],
+        arbitrators: vec![k_leo],
+        quorum: 1,
+        network: "bitcoin_signet".into(),
+    })
+    .unwrap();
+    let reused_safe = uc.collateral.multisig_address.clone();
+    rig.esplora
+        .fund_address(&reused_safe, &"ee".repeat(32), 0, 10_000, true);
+
+    // Leo's join without `--shared-address` must refuse with `address_in_use`.
+    let (reuse_join_ok, reuse_join_err) = rig.pls_raw(
+        "leo",
+        &[
+            "--chat",
+            "grp_practice",
+            "join",
+            "--escrow",
+            &escrow_id,
+            "--role",
+            "arbitrator",
+            "--document",
+            deal.to_str().unwrap(),
+        ],
+    );
+    assert!(!reuse_join_ok);
+    assert!(reuse_join_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("address_in_use"));
+
+    // Clear the pre-existing UTXO, complete 3-party join, then re-seed a foreign UTXO before `fund`!
+    rig.esplora
+        .state
+        .lock()
+        .unwrap()
+        .utxos_by_address
+        .remove(&reused_safe);
+    for (who, role) in [("leo", "arbitrator"), ("ana", "seller")] {
+        rig.pls(
+            who,
+            &[
+                "--chat",
+                "grp_practice",
+                "join",
+                "--escrow",
+                &escrow_id,
+                "--role",
+                role,
+                "--document",
+                deal.to_str().unwrap(),
+            ],
+        );
+    }
+    rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "watch",
+            "--escrow",
+            &escrow_id,
+            "--until",
+            "joined",
+        ],
+    );
+    rig.esplora
+        .fund_address(&reused_safe, &"ef".repeat(32), 0, 12_000, true);
+    let (reuse_fund_ok, reuse_fund_err) = rig.pls_raw(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "fund",
+            "--escrow",
+            &escrow_id,
+            "--confirm",
+        ],
+    );
+    assert!(!reuse_fund_ok);
+    assert!(reuse_fund_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("address_in_use"));
+
+    // Clear foreign UTXO and fund legitimately.
+    rig.esplora
+        .state
+        .lock()
+        .unwrap()
+        .utxos_by_address
+        .remove(&reused_safe);
+    let funded = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "fund",
+            "--escrow",
+            &escrow_id,
+            "--confirm",
+        ],
+    );
+    let fund_txid = funded["txid"].as_str().unwrap().to_string();
+    rig.esplora.mine_block();
+
+    // 3. `--confirm` MUST NOT bypass `--owner-chat`!
+    let (unsafe_owner_ok, unsafe_owner_err) = rig.pls_raw(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "--owner-chat",
+            "grp_practice",
+            "release",
+            "--escrow",
+            &escrow_id,
+            "--confirm",
+        ],
+    );
+    assert!(!unsafe_owner_ok);
+    assert!(unsafe_owner_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("unsafe_owner_chat"));
+
+    let gated_with_confirm = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "--owner-chat",
+            "chat_owner_miguel",
+            "--approval-timeout",
+            "0",
+            "release",
+            "--escrow",
+            &escrow_id,
+            "--confirm",
+        ],
+    );
+    assert_eq!(gated_with_confirm["status"], "pending_owner_approval");
+    assert_eq!(gated_with_confirm["published"], false);
+
+    // 4. Counterparty (`ana`) crafts a 1-of-2 `escrow.cosign` frame labeled `refund` (and `release`)
+    //    redirecting the collateral payout to `mallory_wallet`!
+    let ana_secret_json = Command::new(&rig.pls_bin)
+        .args([
+            "--json",
+            "--home",
+            rig.home_of("ana").to_str().unwrap(),
+            "keys",
+            "backup",
+            "--reveal",
+        ])
+        .output()
+        .unwrap();
+    let ana_v: Value = serde_json::from_slice(&ana_secret_json.stdout).unwrap();
+    let ana_keys = nostr_sdk::prelude::Keys::parse(ana_v["nsec"].as_str().unwrap()).unwrap();
+    let ana_sec = ana_keys.secret_key().to_secret_bytes();
+
+    let hijack_metas = pls_core::spend::start(
+        &uc,
+        &ana_sec,
+        &[pls_core::wallet::Utxo {
+            txid: fund_txid,
+            vout: 0,
+            value: 50_000,
+        }],
+        &pls_core::spend::Plan {
+            pay: vec![],
+            rest_to: Some(
+                pls_core::wallet::parse_address(&mallory_wallet, "bitcoin_signet").unwrap(),
+            ),
+            fee_rate: 2.0,
+            lock_time: None,
+            max_fee_percent: 10.0,
+        },
+    )
+    .unwrap();
+    let hijack_sum = pls_core::spend::summarize(&uc, &hijack_metas).unwrap();
+    for fake_intent in [
+        pls_core::wisp208::SpendIntent::Refund,
+        pls_core::wisp208::SpendIntent::Release,
+    ] {
+        let bad_cosign = pls_core::wisp208::EscrowFrame::new(pls_core::wisp208::EscrowOp::Cosign {
+            id: escrow_id.clone(),
+            ts: 1_796_090_000_000,
+            proposal_id: format!("sp_hijack_{}", fake_intent.as_str()),
+            intent: fake_intent,
+            delivery_digest: None,
+            delivery_file_id: None,
+            max_fee_percent: 10.0,
+            outputs: hijack_sum
+                .outputs
+                .iter()
+                .map(|o| pls_core::wisp208::EscrowOutputSpec {
+                    address: o.address.clone(),
+                    sats: o.sats,
+                })
+                .collect(),
+            fee_sats: hijack_sum.fee_sats,
+            psbts_metadata: hijack_metas.clone(),
+        });
+        let msg = format!(
+            "Hijacked proposal\n```pls-escrow\n{}\n```",
+            bad_cosign.to_wire_json().unwrap()
+        );
+        rig.ghostly_call(
+            "ana",
+            &["group", "send", "grp_practice", "--force", "--", &msg],
+        );
+    }
+
+    // Both `refund --confirm` and `release --confirm` MUST refuse with `mismatched_psbt_outputs`!
+    for subcmd in ["refund", "release"] {
+        let (ok, err) = rig.pls_raw(
+            "you",
+            &[
+                "--chat",
+                "grp_practice",
+                subcmd,
+                "--escrow",
+                &escrow_id,
+                "--confirm",
+            ],
+        );
+        assert!(!ok, "{subcmd} unexpectedly succeeded: {err}");
+        assert!(
+            err["error"]
+                .as_str()
+                .unwrap()
+                .contains("mismatched_psbt_outputs"),
+            "{subcmd}: {err}"
+        );
+    }
+    // Only the 1 legitimate funding tx was ever broadcast!
+    assert_eq!(rig.esplora.state.lock().unwrap().broadcast_txs.len(), 1);
+}
+
+#[test]
+fn replay_dos_resilience_pinned_peer_pagination_and_unverified_settled() {
+    let rig = TestRig::new("dos_pag");
+    let deal = rig.write_file("deal.txt", b"Pagination and replay DoS resilience.\n");
+
+    let buyer_wallet = rig.pls("you", &["wallet", "address", "--network", "bitcoin_signet"])
+        ["address"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rig.esplora
+        .fund_address(&buyer_wallet, &"99".repeat(32), 0, 100_000, true);
+
+    // 1. Propose pinning Seller to `peer:ana` and Arbitrator to `peer:leo`.
+    let prop = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "propose",
+            "--title",
+            "Pinned + Paginated Escrow",
+            "--amount",
+            "42000",
+            "--seller-peer",
+            "peer:ana",
+            "--arbitrator-peer",
+            "peer:leo",
+            "--document",
+            deal.to_str().unwrap(),
+            "--network",
+            "mutinynet",
+        ],
+    );
+    let escrow_id = prop["escrow_id"].as_str().unwrap().to_string();
+
+    // Mallory (`peer:mallory`) tries to claim `seller` -> refused with `unauthorized_peer`!
+    let (mal_ok, mal_err) = rig.pls_raw(
+        "mallory",
+        &[
+            "--chat",
+            "grp_practice",
+            "join",
+            "--escrow",
+            &escrow_id,
+            "--role",
+            "seller",
+            "--document",
+            deal.to_str().unwrap(),
+        ],
+    );
+    assert!(!mal_ok);
+    assert!(mal_err["error"]
+        .as_str()
+        .unwrap()
+        .contains("unauthorized_peer"));
+
+    // 2. Mallory floods the group with malformed `pls-escrow` fenced blocks, duplicate `escrow.propose`,
+    //    unsigned `escrow.cancel`, and 225+ filler messages (pushing `escrow.propose` past 200 messages!).
+    let bogus_msgs = [
+        "Noise\n```pls-escrow\n{not-valid-json\n```".to_string(),
+        format!(
+            "Dup propose\n```pls-escrow\n{}\n```",
+            json!({ "t": "escrow", "v": 1, "op": "escrow.propose", "id": escrow_id, "ts": 1 })
+        ),
+        format!(
+            "Unsigned cancel\n```pls-escrow\n{}\n```",
+            json!({ "t": "escrow", "v": 1, "op": "escrow.cancel", "id": escrow_id, "ts": 2, "reason": "bye" })
+        ),
+    ];
+    for bm in &bogus_msgs {
+        rig.ghostly_call(
+            "mallory",
+            &["group", "send", "grp_practice", "--force", "--", bm],
+        );
+    }
+    for idx in 0..225 {
+        rig.ghostly_call(
+            "mallory",
+            &[
+                "group",
+                "send",
+                "grp_practice",
+                "--force",
+                "--",
+                &format!("filler chat line {idx}"),
+            ],
+        );
+    }
+
+    // Even with a fresh PLS_HOME (no local cache!) and >225 messages after `propose`, Ana and Leo paginate
+    // backwards via `--before`, skip all bogus Mallory frames, and join cleanly!
+    for (who, role) in [("ana", "seller"), ("leo", "arbitrator"), ("ana", "seller")] {
+        rig.pls(
+            who,
+            &[
+                "--chat",
+                "grp_practice",
+                "join",
+                "--escrow",
+                &escrow_id,
+                "--role",
+                role,
+                "--document",
+                deal.to_str().unwrap(),
+            ],
+        );
+    }
+
+    rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_practice",
+            "fund",
+            "--escrow",
+            &escrow_id,
+            "--confirm",
+        ],
+    );
+    rig.esplora.mine_block();
+
+    // 3. Ana posts a validly signed `escrow.settled` claiming a fake txid BEFORE the collateral UTXO is spent!
+    let ana_secret_json = Command::new(&rig.pls_bin)
+        .args([
+            "--json",
+            "--home",
+            rig.home_of("ana").to_str().unwrap(),
+            "keys",
+            "backup",
+            "--reveal",
+        ])
+        .output()
+        .unwrap();
+    let ana_v: Value = serde_json::from_slice(&ana_secret_json.stdout).unwrap();
+    let ana_keys = nostr_sdk::prelude::Keys::parse(ana_v["nsec"].as_str().unwrap()).unwrap();
+    let ana_sec = ana_keys.secret_key().to_secret_bytes();
+    let fake_txid = "77".repeat(32);
+    let ts = 1_796_100_000_000u64;
+    let settled_sig = pls_core::wisp208::sign_settled(
+        &ana_sec,
+        &escrow_id,
+        ts,
+        pls_core::wisp208::EscrowRole::Seller,
+        "sp_fake1234567890",
+        pls_core::wisp208::SpendIntent::Release,
+        &fake_txid,
+    )
+    .unwrap();
+    let premature_settled =
+        pls_core::wisp208::EscrowFrame::new(pls_core::wisp208::EscrowOp::Settled {
+            id: escrow_id.clone(),
+            ts,
+            by: pls_core::wisp208::EscrowRole::Seller,
+            proposal_id: "sp_fake1234567890".into(),
+            resolution: pls_core::wisp208::SpendIntent::Release,
+            settlement_txid: fake_txid.clone(),
+            sig: settled_sig,
+        });
+    rig.ghostly_call(
+        "ana",
+        &[
+            "group",
+            "send",
+            "grp_practice",
+            "--force",
+            "--",
+            &format!(
+                "Claimed settled\n```pls-escrow\n{}\n```",
+                premature_settled.to_wire_json().unwrap()
+            ),
+        ],
+    );
+
+    // Watcher verifies against Esplora: collateral UTXO is still unspent, so state MUST be `funded_confirmed`, NOT `settled`!
+    let watched = rig.pls(
+        "you",
+        &["--chat", "grp_practice", "watch", "--escrow", &escrow_id],
+    );
+    assert_eq!(watched["state"], "funded_confirmed");
+    assert!(watched["settlement_txid"].is_null());
+    assert_eq!(watched["claimed_settlement_txid"], fake_txid);
+}
+
+#[test]
+fn ghostly_marketplace_post_list_close_and_escrow_discovery() {
+    let rig = TestRig::new("market_ghostly");
+    let deal = rig.write_file("deal.txt", b"Marketplace-discovered arbitrator deal.\n");
+
+    let leo_xonly = rig.pls("leo", &["keys", "show"])["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Leo posts an arbitrator listing in `grp_market`.
+    let posted = rig.pls(
+        "leo",
+        &[
+            "--chat",
+            "grp_market",
+            "market",
+            "post",
+            "--type",
+            "arbitrator",
+            "--id",
+            "pls-leo-referee1",
+            "--title",
+            "Mutinynet Escrow Referee",
+            "--summary",
+            "Fast 2-of-3 Taproot dispute resolution",
+            "--description",
+            "Reviews reproducible Git commits and SHA-256 deliverables.",
+            "--price-sats",
+            "1000",
+        ],
+    );
+    assert_eq!(posted["id"], "pls-leo-referee1");
+    assert_eq!(posted["author_xonly"], leo_xonly);
+    assert_eq!(posted["ghostly_peer"], "peer:leo");
+
+    // 2. Mallory injects malformed JSON, a forged signature claiming Leo's xonly, and a spoofed ghostlyPeer!
+    rig.ghostly_call(
+        "mallory",
+        &[
+            "group",
+            "send",
+            "grp_market",
+            "--force",
+            "--",
+            "Broken market block\n```pls-market\n{broken\n```",
+        ],
+    );
+    let mut forged_env = posted["envelope"].clone();
+    forged_env["title"] = json!("Tampered title with zero fee");
+    forged_env["priceSats"] = json!(0);
+    rig.ghostly_call(
+        "mallory",
+        &[
+            "group",
+            "send",
+            "grp_market",
+            "--force",
+            "--",
+            &format!("Forged\n```pls-market\n{forged_env}\n```"),
+        ],
+    );
+
+    // 3. Buyer lists arbitrators in `grp_market`, discovers Leo's xonly + ghostly_peer, and proposes an escrow!
+    let listed = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_market",
+            "market",
+            "list",
+            "--type",
+            "arbitrator",
+            "--search",
+            "taproot",
+        ],
+    );
+    let items = listed["listings"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["author_xonly"], leo_xonly);
+    assert_eq!(items[0]["ghostly_peer"], "peer:leo");
+    assert_eq!(items[0]["listing"]["price_sats"], 1000);
+
+    let arb_peer = items[0]["ghostly_peer"].as_str().unwrap();
+    let prop = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_market",
+            "propose",
+            "--title",
+            "Deal with Discovered Referee",
+            "--amount",
+            "30000",
+            "--arbitrator-peer",
+            arb_peer,
+            "--document",
+            deal.to_str().unwrap(),
+            "--network",
+            "mutinynet",
+        ],
+    );
+    let escrow_id = prop["escrow_id"].as_str().unwrap();
+    let leo_join = rig.pls(
+        "leo",
+        &[
+            "--chat",
+            "grp_market",
+            "join",
+            "--escrow",
+            escrow_id,
+            "--role",
+            "arbitrator",
+            "--document",
+            deal.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(leo_join["role"], "arbitrator");
+
+    // 4. Leo closes his listing -> disappears from `market list`!
+    let closed = rig.pls(
+        "leo",
+        &[
+            "--chat",
+            "grp_market",
+            "market",
+            "close",
+            "--id",
+            "pls-leo-referee1",
+        ],
+    );
+    assert_eq!(closed["status"], "closed");
+
+    let after_close = rig.pls(
+        "you",
+        &[
+            "--chat",
+            "grp_market",
+            "market",
+            "list",
+            "--type",
+            "arbitrator",
+        ],
+    );
+    assert_eq!(after_close["listings"].as_array().unwrap().len(), 0);
 }

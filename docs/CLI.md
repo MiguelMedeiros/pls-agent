@@ -36,6 +36,12 @@ pls demo --offline                 # purely local (<1s)
 Pass `--via ghostly --chat <chat-or-group>` (with optional `--ghostly-profile <name>`, `--ghostly-bin <path>`, and `--owner-chat <1on1-owner-chat>`) to run 2-of-3 Taproot escrows inside Ghostly 1:1 chats and 3-party groups with live in-place status cards and WISP 406 buttons, zero public Nostr relay traffic, and strict Testnet/Signet enforcement (`mutinynet`, `signet`, `testnet`, `testnet4`, `regtest`):
 
 ```bash
+# Discover or advertise signed pls-market/1 arbitrator/offer/request listings in a Ghostly group
+pls --json --via ghostly --chat <market_group> market post --type arbitrator --title "Signet Referee" --price-sats 1000
+pls --json --via ghostly --chat <market_group> market list --type arbitrator
+pls --json --via ghostly --chat <market_group> market close --id <pls-...>
+
+# Run a 2-of-3 Taproot escrow lifecycle in a Ghostly chat or group
 pls --json --via ghostly --chat <group> propose --title "Audit PR" --amount 50000 --document deal.txt --network mutinynet
 pls --json --via ghostly --chat <group> join --escrow <esc_id> --role seller --document deal.txt
 pls --json --via ghostly --chat <group> join --escrow <esc_id> --role arbitrator --document deal.txt
@@ -43,6 +49,7 @@ pls --json --via ghostly --chat <group> watch --escrow <esc_id> --until joined -
 pls --json --via ghostly --chat <group> --owner-chat <owner_chat> fund --escrow <esc_id>
 pls --json --via ghostly --chat <group> watch --escrow <esc_id> --until funded_confirmed --timeout 120
 pls --json --via ghostly --chat <group> release --escrow <esc_id> --delivery report.md --confirm
+pls --json --via ghostly --chat <group> arbitrate --escrow <esc_id> --proposal <sp_id> --confirm
 ```
 
 ## Commands
@@ -67,7 +74,7 @@ pls --json --via ghostly --chat <group> release --escrow <esc_id> --delivery rep
 | `pls spend list` / `sign` / `broadcast` | List proposals, co-sign, and broadcast completed PSBTs |
 | `pls wot rate` / `show [--to] <npub>` | Publish and inspect Web of Trust reputation ratings |
 | `pls msg send` / `inbox [--new --wait S]` | Encrypted NIP-04 DMs with byte-exact file attachments |
-| `pls market post` / `list` / `close` | NIP-99 marketplace offers, requests, and arbitrator listings |
+| `pls market post` / `list` / `close` | Marketplace offers, requests, and arbitrator listings (NIP-99 on Nostr; BIP-340 `pls-market/1` with `--via ghostly`) |
 
 ## Example: 2 clients + 1 referee
 

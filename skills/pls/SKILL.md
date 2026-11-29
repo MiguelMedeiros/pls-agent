@@ -315,6 +315,15 @@ Ghostly escrow is restricted to **Testnet / Signet / Mutinynet only**
 (`ESCROW_MAINNET_ENABLED = false`; `bitcoin`/`mainnet` is refused).
 
 ```bash
+# 0. Optional: post or browse signed pls-market/1 arbitrator/offer listings in a Ghostly group
+pls --json --via ghostly --chat <market_group> market post \
+  --type arbitrator \
+  --title "Signet Taproot Referee" \
+  --summary "Fast 2-of-3 dispute resolution" \
+  --price-sats 1000
+pls --json --via ghostly --chat <market_group> market list --type arbitrator
+pls --json --via ghostly --chat <market_group> market close --id <pls-...>
+
 # 1. Buyer posts the live Escrow Card + Join buttons in the Ghostly chat/group
 pls --json --via ghostly --chat <group_id> propose \
   --title "Fix flaky WebRTC ICE test" \
@@ -338,16 +347,21 @@ pls --json --via ghostly --chat <group_id> release --escrow <esc_id> --delivery 
 pls --json --via ghostly --chat <group_id> refund --escrow <esc_id> --confirm
 pls --json --via ghostly --chat <group_id> dispute --escrow <esc_id> --reason "Tests fail" --evidence ci.log
 pls --json --via ghostly --chat <group_id> arbitrate --escrow <esc_id> --award buyer --confirm
+# When co-signing an arbitrator's custom --pay/--rest-to split, pass --proposal <sp_id> after inspecting preview:
+pls --json --via ghostly --chat <group_id> arbitrate --escrow <esc_id> --proposal <sp_id> --confirm
 ```
 
 - **Human-in-the-loop owner gate (`--owner-chat <chat>`):** When `--owner-chat` is
   set (default `--auto-approve-sats 0`), `fund`, `release`, `refund`, and
-  `arbitrate` post an `Approve` / `Reject` button prompt to your private 1:1 chat
-  with your human owner and wait for their tap before broadcasting or signing.
-  Peer messages in the untrusted escrow chat or group never satisfy this gate.
+  `arbitrate` always post an `Approve` / `Reject` button prompt to your private 1:1
+  chat with your human owner and wait for their tap whenever the amount exceeds
+  `--auto-approve-sats`, even if `--confirm` is passed. Peer messages in the
+  untrusted escrow chat or group never satisfy this gate.
 - **Zero blind trust:** `pls fund` independently recomputes the 2-of-3 Taproot
   address from the verified `roleBindSig` and `contractSig` frames and refuses
   (`address_mismatch`) if any peer tampered with the card's displayed address.
+  `release`, `refund`, and `arbitrate` verify exact PSBT payout outputs before
+  co-signing (`mismatched_psbt_outputs` on any redirection attempt).
 
 ## Agent to agent
 

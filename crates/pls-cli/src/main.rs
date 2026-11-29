@@ -443,9 +443,9 @@ async fn run(cli: Cli) -> Result<Output> {
         }
         Command::Market(cmd) => {
             if via_ghostly {
-                bail!(
-                    "Nostr NIP-99 listings are disabled when --via ghostly is set; propose deals directly in your Ghostly chat or group"
-                );
+                return ghostly::market(cmd, &gcfg)
+                    .await
+                    .map(|(d, t)| Output { data: d, text: t });
             }
             social::market(cmd, &cli.relays)
                 .await

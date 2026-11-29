@@ -253,6 +253,7 @@ pub async fn run(
                 stop_on_button: false,
                 timeout: 5,
                 poll_ms: 200,
+                shared_address: true,
             },
             &you_cfg,
             demo_esplora,
